@@ -36,7 +36,8 @@
   ];
 
   const state = { code: null, tf: 'd' };
-  let index = null, chart = null, candle = null, rowsNow = [], calc = {}, dec = 0;
+  let index = null, chart = null, candle = null, rowsNow = [], calc = {}, dec = 0, patsNow = [];
+  let patLines = ls.get('kabu.patLines', true);
   const cache = {}, frames = {};
   const ind = Object.assign({}, IND_DEF, ls.get('kabu.ind', {}));
   for (const k in IND_DEF) ind[k] = Object.assign({}, IND_DEF[k], ind[k]);
@@ -259,6 +260,20 @@
     for (const id in store.data.alerts) {
       const a = store.data.alerts[id];
       if (a.code === state.code && !a.hit && isFinite(a.price)) candle.createPriceLine({ price: a.price, color: c.warn, lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: a.op === 'gte' ? '以上' : '以下' });
+    }
+    patsNow = window.KabuPatterns ? window.KabuPatterns.find(rows, v => fmt(v, decOf(Math.round(v * 10 ** dec) / 10 ** dec)), ymd) : [];
+    $('openPat').textContent = patsNow.length ? '形 ' + patsNow.length : '形';
+    if (patLines && patsNow.length) {
+      const acc = css('--accent'), marks = [];
+      for (const p of patsNow) {
+        for (const l of p.lines) {
+          const s = chart.addSeries(LC.LineSeries, Object.assign({ color: acc, lineWidth: 2, lineStyle: 2, autoscaleInfoProvider: () => null }, quiet));
+          s.setData([{ time: l.a[0], value: l.a[1] }, { time: l.b[0], value: l.b[1] }]);
+        }
+        for (const m of p.marks) if (m.text) marks.push({ time: m.time, position: m.up ? 'belowBar' : 'aboveBar', shape: m.up ? 'arrowUp' : 'arrowDown', color: acc, text: m.text });
+      }
+      marks.sort((a, b) => a.time - b.time);
+      try { if (marks.length && LC.createSeriesMarkers) LC.createSeriesMarkers(candle, marks); } catch (e) { /* 印は無くても線と解説は出る */ }
     }
     const n = rows.length;
     chart.timeScale().setVisibleLogicalRange(range || { from: Math.max(0, n - 110), to: n + 4 });
@@ -500,6 +515,23 @@
       el('p', { class: 'note' }, '探す範囲はウォッチリストの銘柄の日足（最長 10 年）です。形が似ているだけで、同じ動きが続くことを示すものではありません。'));
   }
 
+  /* ---------- チャートの形 ---------- */
+  function renderPat() {
+    const s = symOf(state.code), tf = TFS.find(t => t.id === state.tf), box = $('patBody');
+    $('patTitle').textContent = 'チャートの形: ' + (s ? s.name : '') + '（' + tf.label + '）';
+    const sw = el('input', { type: 'checkbox' }); sw.checked = patLines;
+    sw.onchange = () => { patLines = sw.checked; ls.set('kabu.patLines', patLines); build(true); };
+    const kids = [el('label', { class: 'row' }, sw, ' チャートに線と印を出す')];
+    if (!patsNow.length) kids.push(el('p', { class: 'note' }, 'この足では、はっきりした形は見つかりませんでした。足の種類を変えると見つかることがあります。'));
+    for (const p of patsNow) {
+      const dl = el('dl', { class: 'memo' });
+      for (const [h, t] of p.items) dl.append(el('dt', null, h), el('dd', null, t));
+      kids.push(el('h3', null, p.name + '　', el('small', null, p.state)), dl);
+    }
+    kids.push(el('p', { class: 'note' }, '直近 160 本の高値と安値から、決まった条件で機械的に判定しています。形の読み方は一般に言われているもので、そのとおりに動くことを示すものではなく、売買をすすめるものでもありません。見る人や足の種類によって、違う形に見えることもあります。'));
+    box.replaceChildren(...kids);
+  }
+
   /* ---------- アラート ---------- */
   function checkAlerts() {
     if (!index || !store.ready) return;
@@ -541,6 +573,7 @@
     $('filter').oninput = renderList;
     $('openInfo').onclick = () => { renderInfo(); openSheet('infoSheet'); };
     $('openSim').onclick = () => { renderSim(); openSheet('simSheet'); };
+    $('openPat').onclick = () => { renderPat(); openSheet('patSheet'); };
     $('openInd').onclick = () => { renderInd(); openSheet('indSheet'); };
     $('openAlert').onclick = () => { const s = symOf(state.code); if (s && !$('alPrice').value) $('alPrice').value = s.last; openSheet('alertSheet'); };
     document.querySelectorAll('.sheet:not(#passSheet)').forEach(sh => sh.addEventListener('click', e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; }));

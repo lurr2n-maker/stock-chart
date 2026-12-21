@@ -307,11 +307,14 @@
         const n = rows.length - 1, base = rows[n][4], at = (arr, k) => [n + k + 1, base * (1 + arr[k] / 100)];
         const hi = sim.fan.hi.map((v, k) => at(sim.fan.hi, k)), lo = sim.fan.lo.map((v, k) => at(sim.fan.lo, k)), med = sim.fan.med.map((v, k) => at(sim.fan.med, k));
         const band = xy([[n, base]].concat(hi, lo.slice().reverse())), mid = xy([[n, base]].concat(med));
+        const wide = sim.fan.hi2 ? xy([[n, base]].concat(sim.fan.hi2.map((v, k) => at(sim.fan.hi2, k)), sim.fan.lo2.map((v, k) => at(sim.fan.lo2, k)).reverse())) : null;
+        if (wide) { trace(wide, true); g.fillStyle = rgba(ink, 0.07); g.fill(); }
         if (band && mid) {
           trace(band, true); g.fillStyle = rgba(ink, 0.13); g.fill();
           trace(mid); g.strokeStyle = rgba(ink, 0.8); g.lineWidth = 2; g.setLineDash([6, 4]); g.stroke(); g.setLineDash([]);
           const e = mid[mid.length - 1], st = sim.stat[sim.stat.length - 1];
-          label('似た ' + sim.n + ' 例の中央 ' + sg2(st.med) + '%', e[0], e[1], ink, 'right');
+          const yen = v => fmtAuto(Math.round(base * (1 + v / 100)));
+          label(st.day + ' 日後の予想 ' + yen(st.med) + ' 円（' + yen(st.lo) + ' 〜 ' + yen(st.hi) + '）', e[0], e[1] - 14, ink, 'right');
         }
       }
     };
@@ -429,7 +432,7 @@
       try { cache[code] = await loadData(symOf(code).f || code); }
       catch (e) { if (state.code === code) showMsg('この銘柄の株価を読み込めませんでした。開き直してみてください。'); return; }
     }
-    if (state.code === code) build(false);
+    if (state.code === code) { renderEvents(); build(false); }
   }
 
   /* ---------- 指標の設定 ---------- */
@@ -575,9 +578,11 @@
     sim.list.forEach((m, i) => path(m.path, css(SIM_COLORS[i % SIM_COLORS.length]), 1.2, 0, { 'stroke-opacity': 0.7 }));
     path([end].concat(med), ink, 2.5, w0, { 'stroke-dasharray': '6 4' });
     path(sim.cur, ink, 3);
-    const tiles = sim.stat.map(t => el('div', { class: 'tile' }, el('small', null, t.day + ' 営業日後'),
-      el('b', { class: 'num ' + (t.med > 0 ? 'up' : t.med < 0 ? 'down' : 'flat') }, sg2(t.med) + '%'),
-      el('small', null, '上がった例 ' + t.up + ' / ' + sim.n), el('small', null, '半分は ' + sg2(t.lo) + '% 〜 ' + sg2(t.hi) + '%'), el('small', null, '全体は ' + sg2(t.min) + '% 〜 ' + sg2(t.max) + '%')));
+    const px = s ? s.last : 0, yen = v => fmtAuto(Math.round(px * (1 + v / 100) * (px < 100 ? 10 : 1)) / (px < 100 ? 10 : 1));
+    const tiles = sim.stat.map(t => el('div', { class: 'tile' }, el('small', null, t.day + ' 営業日後の予想'),
+      el('b', { class: 'num ' + (t.med > 0 ? 'up' : t.med < 0 ? 'down' : 'flat') }, yen(t.med) + ' 円'), el('small', { class: 'num' }, '今より ' + sg2(t.med) + '%'),
+      el('small', null, '5 割の幅 ' + yen(t.lo) + ' 〜 ' + yen(t.hi) + ' 円'), t.lo2 != null ? el('small', null, '8 割の幅 ' + yen(t.lo2) + ' 〜 ' + yen(t.hi2) + ' 円') : '',
+      el('small', null, '上がった例 ' + t.up + ' / ' + sim.n)));
     const last = sim.stat[sim.stat.length - 1], rate = Math.round(last.up / sim.n * 100);
     const lean = sim.base ? (Math.abs(rate - sim.base.up) < 10 ? 'ふだんとほぼ変わらず、この形からはっきりした傾きは読み取れません。' : rate > sim.base.up ? 'ふだんより上がった例が多めです。' : 'ふだんより下がった例が多めです。') : '';
     const after = sim.list.map(m => (m.path[m.path.length - 1] + 100) / (m.path[sim.win - 1] + 100) * 100 - 100);
@@ -589,14 +594,43 @@
     const sw = el('input', { type: 'checkbox' }); sw.checked = simFan;
     sw.onchange = () => { simFan = sw.checked; ls.set('kabu.simFan', simFan); build(false); };
     box.replaceChildren(
-      el('h3', null, '似た ' + sim.n + ' 例は、その後どう動いたか'), el('div', { class: 'tiles' }, ...tiles),
+      el('h3', null, '株価の予想（今の終値 ' + fmtAuto(px) + ' 円から）'), el('div', { class: 'tiles' }, ...tiles),
+      el('p', { class: 'note' }, '形が似ていた過去 ' + sim.n + ' 例のその後の騰落率を、今の終値に当てはめた値です。予想は真ん中の例、5 割の幅は半分の例が、8 割の幅は 8 割の例が収まった範囲です。'),
       el('p', { class: 'note' }, sim.after + ' 営業日後に上がっていたのは ' + sim.n + ' 例中 ' + last.up + ' 例（' + rate + '%）、真ん中の例で ' + sg2(last.med) + '% でした。' + (sim.base ? '全銘柄・全期間でふつうに ' + sim.after + ' 営業日持った場合は、上がる割合 ' + sim.base.up + '%、真ん中 ' + sg2(sim.base.med) + '% です。' + lean : '')),
       svg,
-      el('p', { class: 'note' }, '太い線が今の値動き、点線が似た例の真ん中、うすい帯が似た例の半分が収まった幅です。細い色の線は特に近かった 5 例です。'),
-      el('label', { class: 'row' }, sw, ' この幅を日足チャートの右側にも出す'),
+      el('p', { class: 'note' }, '太い線が今の値動き、点線が予想（似た例の真ん中）、うすい帯が似た例の半分が収まった幅です。細い色の線は特に近かった 5 例です。'),
+      el('label', { class: 'row' }, sw, ' 予想を日足チャートの右側にも出す'),
       el('h3', null, '特に近かった 5 例'), el('ul', { class: 'simlist' }, ...items),
       el('p', { class: 'note' }, '東証の ' + sim.pool.toLocaleString('ja-JP') + ' 銘柄の過去 5 年の日足から、直近 ' + sim.win + ' 営業日と形が近い区間を 1 銘柄につき 1 つ選び、近い順に ' + sim.n + ' 例を集計しています（似ている度合い ' + sim.corr[0].toFixed(2) + ' 〜 ' + sim.corr[1].toFixed(2) + '）。'),
-      el('p', { class: 'note' }, '過去に形が似ていた例の集計で、同じように動くことを示すものではなく、売買をすすめるものでもありません。例の数は ' + sim.n + ' と少なく、業績やニュースの違いは見ていません。'));
+      el('p', { class: 'note' }, '過去に形が似ていた例を機械的に集計した値で、当たることを示すものではなく、売買をすすめるものでもありません。この方法が過去にどれだけ当たったかは検証していません。例の数は ' + sim.n + ' と少なく、業績・決算・ニュースは見ていません。'));
+  }
+
+  /* ---------- 関連しそうな政策・イベント（チャートの上の帯） ---------- */
+  const md = t => { const d = new Date((t + 9 * 3600) * 1000); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
+  function eventGroups() {
+    const data = cache[state.code];
+    return ((data && data.events) || []).map(g => Object.assign({ own: true }, g)).concat((index && index.events) || []);
+  }
+  function renderEvents() {
+    const box = $('events'), groups = eventGroups();
+    box.hidden = !groups.length; if (!groups.length) return;
+    box.replaceChildren(el('span', { class: 'evHead' }, '政策・イベント'), ...groups.map((g, i) => {
+      const it = g.items[0];
+      return el('button', { type: 'button', class: g.own ? 'own' : '', onclick: () => { renderEventSheet(i); openSheet('evSheet'); } },
+        el('b', null, g.label), el('span', null, it.title), el('small', null, it.t ? md(it.t) : ''));
+    }));
+    box.scrollLeft = 0;
+  }
+  function renderEventSheet(focus) {
+    const s = symOf(state.code), groups = eventGroups(), kids = [];
+    $('evTitle').textContent = '政策・イベント: ' + (s ? s.name : '');
+    groups.forEach((g, i) => {
+      const h = el('h3', null, g.label + (g.own ? '（この銘柄のテーマ）' : '（全体）'));
+      kids.push(h, el('ul', { class: 'news' }, ...g.items.map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, (n.t ? md(n.t) + '　' : '') + (n.src || ''))))));
+      if (i === focus) setTimeout(() => h.scrollIntoView({ block: 'start' }), 0);
+    });
+    kids.push(el('p', { class: 'note' }, '銘柄ごとに決めたテーマの検索語で、直近 14 日のニュースの見出しを自動で拾っています。この銘柄に直接関係しない記事や、海外の記事が混ざることがあります。決算発表の予定日は、取得元に載っていないため出していません。'));
+    $('evBody').replaceChildren(...kids);
   }
 
   /* ---------- チャートの形 ---------- */

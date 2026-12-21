@@ -203,9 +203,30 @@ NEWS = "https://news.google.com/rss/search?q={q}&hl=ja&gl=JP&ceid=JP:ja"
 
 
 def fetch_news(name, code, limit=10):
+    return news_search(f'"{name}" {code} when:60d', limit)
+
+
+_events = {}
+
+
+def fetch_events(themes, limit=3):
+    """テーマごとの検索語でニュースの見出しを拾う（直近 14 日）。同じ検索語は 1 回だけ取る。"""
+    out = []
+    for label, query in themes:
+        if query not in _events:
+            try:
+                _events[query] = news_search(query + " when:14d", limit, False)
+            except Exception:
+                _events[query] = []
+        if _events[query]:
+            out.append({"label": label, "items": _events[query]})
+    return out
+
+
+def news_search(query, limit, newest_first=True):
     import html
     from email.utils import parsedate_to_datetime
-    q = urllib.parse.quote(f'"{name}" {code} when:60d')
+    q = urllib.parse.quote(query)
     req = urllib.request.Request(NEWS.format(q=q), headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=30) as r:
         xml = r.read().decode("utf-8", "replace")
@@ -222,8 +243,9 @@ def fetch_news(name, code, limit=10):
         except Exception:
             ts = 0
         items.append({"t": ts, "title": title, "src": src, "url": link})
-    items.sort(key=lambda x: -x["t"])
-    return items[:limit]
+    if newest_first:
+        items.sort(key=lambda x: -x["t"])
+    return items[:limit]  # 並べ替えないときは、検索の関連度の順のまま
 
 
 # ---------- 貸借取引の残高（日証金が毎営業日に公表。買い=融資、売り=貸株） ----------
@@ -415,7 +437,7 @@ def find_similar(datas, market, top=5):
             lc = np.log(np.array(m[5][i + WIN - 1: i + WIN + AFTER], dtype=float))
             paths.append(lc[1:] - lc[0])
         paths = np.array(paths)
-        q1, med, q3 = np.percentile(paths, [25, 50, 75], axis=0)
+        p10, q1, med, q3, p90 = np.percentile(paths, [10, 25, 50, 75, 90], axis=0)
         days = [5, 10, AFTER]
         sim = []
         for c, m, i in best[:top]:
@@ -426,9 +448,10 @@ def find_similar(datas, market, top=5):
         b0 = d["d"][-WIN][4]
         d["sim"] = {"win": WIN, "after": AFTER, "cur": [round((r[4] / b0 - 1) * 100, 2) for r in d["d"][-WIN:]], "list": sim,
                     "n": len(best), "corr": [round(best[-1][0], 2), round(best[0][0], 2)], "pool": len(market), "base": base,
-                    "fan": {"lo": [pct(v) for v in q1], "med": [pct(v) for v in med], "hi": [pct(v) for v in q3]},
+                    "fan": {"lo": [pct(v) for v in q1], "med": [pct(v) for v in med], "hi": [pct(v) for v in q3],
+                            "lo2": [pct(v) for v in p10], "hi2": [pct(v) for v in p90]},
                     "stat": [{"day": n, "up": int((paths[:, n - 1] > 0).sum()), "med": pct(np.median(paths[:, n - 1])),
-                              "lo": pct(q1[n - 1]), "hi": pct(q3[n - 1]), "min": pct(paths[:, n - 1].min()), "max": pct(paths[:, n - 1].max())} for n in days]}
+                              "lo": pct(q1[n - 1]), "hi": pct(q3[n - 1]), "lo2": pct(p10[n - 1]), "hi2": pct(p90[n - 1]), "min": pct(paths[:, n - 1].min()), "max": pct(paths[:, n - 1].max())} for n in days]}
 
 
 # ---------- 考察（Claude が書いた文章。手元は analysis.json、GitHub 上は非公開の設定 ANALYSIS_B64 から読む） ----------
@@ -552,6 +575,9 @@ def main():
                     print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
                 if s["code"] in margin:
                     data["margin"] = margin[s["code"]]
+                ev = fetch_events(analysis.get("themes", {}).get(s["code"], []))
+                if ev:
+                    data["events"] = ev
                 if s["code"] in analysis.get("notes", {}):
                     data["note"] = {"date": analysis.get("date"), "items": analysis["notes"][s["code"]]}
             datas.append(data)
@@ -585,7 +611,8 @@ def main():
         print("screen", scr["total"], "hits", len(scr["rows"]))
     except Exception as e:
         print("全銘柄の絞り込みを飛ばす（" + type(e).__name__ + "）", file=sys.stderr)
-    save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index, "screen": screen_file})
+    save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index, "screen": screen_file,
+                   "events": fetch_events(analysis.get("common", []))})
     meta = {"enc": enc, "updated": stamp, "epoch": int(now.timestamp())}
     if enc:
         meta.update(salt=base64.b64encode(salt).decode(), iter=ITER)

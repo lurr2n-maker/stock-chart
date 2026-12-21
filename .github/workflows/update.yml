@@ -38,7 +38,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -q cryptography
+      - run: pip install -q cryptography numpy
       - name: 株価を取得
         env:
           PASSPHRASE: ${{ secrets.PASSPHRASE }}

@@ -109,7 +109,7 @@ def lookup_name(sym):
 FUND = ("https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
         "?type={types}&period1=1400000000&period2={now}")
 SUMMARY = ("https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}"
-           "?modules=assetProfile,summaryDetail,defaultKeyStatistics,financialData,price&lang=ja-JP&region=JP&crumb={crumb}")
+           "?modules=assetProfile,summaryDetail,defaultKeyStatistics,financialData,price,earningsTrend&lang=ja-JP&region=JP&crumb={crumb}")
 ANNUAL = ["OperatingRevenue", "OperatingIncome", "NetIncome", "TotalAssets", "StockholdersEquity", "OperatingCashFlow", "FreeCashFlow"]
 QUARTER = ["OperatingRevenue", "OperatingIncome", "NetIncome"]
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -165,7 +165,23 @@ def fetch_profile(sym):
         "yield": raw("summaryDetail", "dividendYield"), "roe": raw("financialData", "returnOnEquity"),
         "margin": raw("financialData", "operatingMargins"),
         "hi52": raw("summaryDetail", "fiftyTwoWeekHigh"), "lo52": raw("summaryDetail", "fiftyTwoWeekLow"),
+        "est": estimates(res),
     }
+
+
+def estimates(res):
+    """アナリスト予想（今期・来期）。無い銘柄が多い。"""
+    out = []
+    for t in (res.get("earningsTrend", {}) or {}).get("trend", []) or []:
+        if t.get("period") not in ("0y", "+1y"):
+            continue
+        g = lambda k, f: ((t.get(k) or {}).get(f) or {}).get("raw")
+        row = {"period": t.get("period"), "end": t.get("endDate"), "rev": g("revenueEstimate", "avg"),
+               "revGrowth": g("revenueEstimate", "growth"), "eps": g("earningsEstimate", "avg"),
+               "n": g("revenueEstimate", "numberOfAnalysts") or g("earningsEstimate", "numberOfAnalysts")}
+        if row["rev"] or row["eps"]:
+            out.append(row)
+    return out
 
 
 def fetch_info(sym):
@@ -177,6 +193,109 @@ def fetch_info(sym):
             print(f"  会社情報の一部が取れない（{key}: {type(e).__name__}）", file=sys.stderr)
         time.sleep(0.3)
     return info
+
+
+# ---------- 関連ニュース（Google ニュースの見出し） ----------
+NEWS = "https://news.google.com/rss/search?q={q}&hl=ja&gl=JP&ceid=JP:ja"
+
+
+def fetch_news(name, code, limit=10):
+    import html
+    from email.utils import parsedate_to_datetime
+    q = urllib.parse.quote(f'"{name}" {code} when:60d')
+    req = urllib.request.Request(NEWS.format(q=q), headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        xml = r.read().decode("utf-8", "replace")
+    items = []
+    for it in re.findall(r"<item>(.*?)</item>", xml, re.S):
+        g = lambda t: html.unescape((re.search(rf"<{t}[^>]*>(.*?)</{t}>", it, re.S) or [None, ""])[1]).strip()
+        title, src, link = g("title"), g("source"), g("link")
+        if not link.startswith("https://"):
+            continue
+        if src and title.endswith(" - " + src):
+            title = title[: -len(src) - 3]
+        try:
+            ts = int(parsedate_to_datetime(g("pubDate")).timestamp())
+        except Exception:
+            ts = 0
+        items.append({"t": ts, "title": title, "src": src, "url": link})
+    items.sort(key=lambda x: -x["t"])
+    return items[:limit]
+
+
+# ---------- 貸借取引の残高（日証金が毎営業日に公表。買い=融資、売り=貸株） ----------
+JSF = "https://www.taisyaku.jp/data/zandaka.csv"
+
+
+def fetch_margin():
+    """銘柄番号 → その日の残高と前日比。取れなければ空。"""
+    import csv
+    import io
+    req = urllib.request.Request(JSF, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        rows = list(csv.reader(io.StringIO(r.read().decode("cp932", "replace"))))
+    num = lambda v: int(float(v)) if v not in ("", None) else 0
+    out = {}
+    for r in rows[1:]:
+        if len(r) < 13:
+            continue
+        m = out.setdefault(r[2], {"date": r[0], "kind": r[6], "buy": [0, 0, 0], "sell": [0, 0, 0]})
+        for i in range(3):  # 新規・返済・残高（取引所ごとの行を合算）
+            m["buy"][i] += num(r[7 + i])
+            m["sell"][i] += num(r[10 + i])
+    return out
+
+
+# ---------- 似た値動き（今の形に近い過去の区間を、一覧の銘柄の日足から探す） ----------
+WIN, AFTER = 40, 20
+
+
+def find_similar(datas, top=5):
+    """datas: 取得済みの銘柄データ。各銘柄に sim（似た区間の一覧）を付ける。"""
+    try:
+        import numpy as np
+        from numpy.lib.stride_tricks import sliding_window_view
+    except Exception:
+        print("似た値動きの検索は numpy が無いので飛ばす", file=sys.stderr)
+        return
+    series = [(d, np.array([r[0] for r in d["d"]]), np.log(np.array([r[4] for r in d["d"]], dtype=float))) for d in datas]
+    for d, t, lc in series:
+        if len(lc) < WIN + 5:
+            continue
+        cur = lc[-WIN:] - lc[-WIN]
+        cz = (cur - cur.mean()) / (cur.std() or 1)
+        span = cur.max() - cur.min()
+        cands = []
+        for d2, t2, lc2 in series:
+            n = len(lc2) - WIN - AFTER + 1  # 後ろに AFTER 日分の続きがある区間だけ
+            if n <= 0:
+                continue
+            w = sliding_window_view(lc2, WIN)[:n]
+            rel = w - w[:, :1]
+            sd = rel.std(axis=1)
+            sd[sd == 0] = 1
+            corr = ((rel - rel.mean(axis=1, keepdims=True)) / sd[:, None] * cz).mean(axis=1)
+            span2 = rel.max(axis=1) - rel.min(axis=1)
+            ok = (span2 > span * 0.5) & (span2 < span * 2.0)  # 値幅がかけ離れた区間は除く
+            for i in np.argsort(-np.where(ok, corr, -9))[:40]:
+                if ok[i]:
+                    cands.append((float(corr[i]), d2, int(i)))
+        cands.sort(key=lambda x: -x[0])
+        picked = []
+        for c, d2, i in cands:
+            if any(p[1] is d2 and abs(p[2] - i) < WIN for p in picked):
+                continue  # 同じ銘柄のほぼ同じ区間は 1 つだけ
+            picked.append((c, d2, i))
+            if len(picked) == top:
+                break
+        sim = []
+        for c, d2, i in picked:
+            rows = d2["d"][i: i + WIN + AFTER]
+            base = rows[0][4]
+            sim.append({"code": d2["code"], "name": d2["name"], "from": rows[0][0], "to": rows[WIN - 1][0], "corr": round(c, 3),
+                        "path": [round((r[4] / base - 1) * 100, 2) for r in rows]})
+        base = d["d"][-WIN][4]
+        d["sim"] = {"win": WIN, "after": AFTER, "cur": [round((r[4] / base - 1) * 100, 2) for r in d["d"][-WIN:]], "list": sim}
 
 
 # ---------- 銘柄の追加・削除 ----------
@@ -261,27 +380,45 @@ def main():
         else:
             (OUT / (name + ".json")).write_bytes(raw)
 
-    index, failed = [], 0
+    try:
+        margin = fetch_margin()
+    except Exception as e:
+        margin = {}
+        print(f"貸借残高が取れない（{type(e).__name__}）", file=sys.stderr)
+
+    datas, failed = [], 0
     for n, s in enumerate(symbols, 1):
         try:
             data = {"code": s["code"], "name": s["name"], "updated": stamp}
             for k, (rng, itv) in FRAMES.items():
                 data[k] = fetch(s["y"], rng, itv)
                 time.sleep(0.4)
-            d = data["d"]
-            if len(d) < 2:
+            if len(data["d"]) < 2:
                 raise ValueError("日足が空")
             if not s["y"].startswith("^"):
                 data["info"] = fetch_info(s["y"])
-            fname = secrets.token_hex(8) if enc else s["code"]
-            save(fname, data)
-            last, prev = d[-1], d[-2]
-            index.append({"code": s["code"], "name": s["name"], "f": fname, "t": last[0], "last": last[4],
-                          "prev": prev[4], "hi": last[2], "lo": last[3]})
+                try:
+                    data["news"] = fetch_news(s["name"], s["code"])
+                except Exception as e:
+                    print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
+                if s["code"] in margin:
+                    data["margin"] = margin[s["code"]]
+            datas.append(data)
             print(f"ok {n}/{len(symbols)}")
         except Exception as e:
             failed += 1
             print(f"NG {n}/{len(symbols)} {type(e).__name__}", file=sys.stderr)
+
+    find_similar(datas)
+
+    index = []
+    for data in datas:
+        d = data["d"]
+        fname = secrets.token_hex(8) if enc else data["code"]
+        save(fname, data)
+        last, prev = d[-1], d[-2]
+        index.append({"code": data["code"], "name": data["name"], "f": fname, "t": last[0], "last": last[4],
+                      "prev": prev[4], "hi": last[2], "lo": last[3]})
     save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index})
     meta = {"enc": enc, "updated": stamp, "epoch": int(now.timestamp())}
     if enc:

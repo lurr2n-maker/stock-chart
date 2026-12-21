@@ -372,16 +372,104 @@
       ['1株利益 (EPS)', numOr(p.eps, 1, ' 円')], ['ROE', pct(p.roe)], ['営業利益率', pct(p.margin)], ['自己資本比率', pct(eqRatio)],
       ['52週高値', numOr(p.hi52, decOf(p.hi52 || 0))], ['52週安値', numOr(p.lo52, decOf(p.lo52 || 0))]];
     kids.push(el('div', { class: 'tiles' }, ...tiles.map(([k, v]) => el('div', { class: 'tile' }, el('small', null, k), el('b', null, v)))));
+    const mg = data.margin;
+    if (mg) {
+      const shares = v => v.toLocaleString('ja-JP') + ' 株';
+      const diff = v => el('b', { class: v > 0 ? 'up' : v < 0 ? 'down' : 'flat' }, (v > 0 ? '+' : '') + v.toLocaleString('ja-JP') + ' 株');
+      const bd = mg.buy[0] - mg.buy[1], sd = mg.sell[0] - mg.sell[1];
+      kids.push(el('h3', null, '貸借取引の残高（' + mg.date + ' ' + (mg.kind || '') + '）'), el('div', { class: 'tiles' },
+        el('div', { class: 'tile' }, el('small', null, '買い残（融資）'), el('b', null, shares(mg.buy[2]))),
+        el('div', { class: 'tile' }, el('small', null, '買い残の前日比'), diff(bd)),
+        el('div', { class: 'tile' }, el('small', null, '売り残（貸株）'), el('b', null, shares(mg.sell[2]))),
+        el('div', { class: 'tile' }, el('small', null, '売り残の前日比'), diff(sd)),
+        el('div', { class: 'tile' }, el('small', null, '貸借倍率'), el('b', null, mg.sell[2] ? (mg.buy[2] / mg.sell[2]).toFixed(2) + ' 倍' : '—'))),
+        el('p', { class: 'note' }, '日証金が毎営業日に公表する貸借取引の分です。信用取引全体の残高（取引所が週 1 回公表）とは別の数字です。'));
+    }
     if (a.length) {
       kids.push(el('h3', null, '通期の業績'), finTable(a.map(r => [r[0], r[1], r[2], r[3]]), ['売上高', '営業利益', '純利益'], true));
       kids.push(el('h3', null, '財務とキャッシュフロー（通期）'), el('div', { class: 'scroll' }, el('table', { class: 'fin' },
         el('thead', null, el('tr', null, ...['決算期', '総資産', '自己資本', '営業CF', 'フリーCF'].map(t => el('th', null, t)))),
         el('tbody', null, ...a.map(r => el('tr', null, el('td', null, term(r[0])), ...[r[4], r[5], r[6], r[7]].map(v => el('td', v != null && v < 0 ? { class: 'down' } : null, yen(v)))))))));
     }
+    const fc = forecast(a);
+    if (fc || (p.est && p.est.length)) {
+      const rowsF = [];
+      const g = (v, base) => v != null && base ? el('td', { class: v >= base ? 'up' : 'down' }, ((v / base - 1) * 100 >= 0 ? '+' : '') + ((v / base - 1) * 100).toFixed(1) + '%') : el('td', null, '');
+      if (fc) rowsF.push(el('tr', null, el('td', null, '傾きを延ばした来期'), el('td', null, yen(fc.rev)), g(fc.rev, lastA[1]), el('td', fc.op < 0 ? { class: 'down' } : null, yen(fc.op)), el('td', fc.net < 0 ? { class: 'down' } : null, yen(fc.net))));
+      for (const e of p.est || []) rowsF.push(el('tr', null, el('td', null, 'アナリスト予想 ' + (e.end ? term(e.end) : '') + '（' + (e.n || '?') + ' 人）'), el('td', null, yen(e.rev)), g(e.rev, e.period === '0y' && lastA ? lastA[1] : null), el('td', null, '—'), el('td', null, e.eps != null ? 'EPS ' + fmt(e.eps, 1) + ' 円' : '—')));
+      kids.push(el('h3', null, 'この先の見込み（試算）'), el('div', { class: 'scroll' }, el('table', { class: 'fin' },
+        el('thead', null, el('tr', null, ...['', '売上高', '前期比', '営業利益', '純利益'].map(t => el('th', null, t)))), el('tbody', null, ...rowsF))));
+      const bits = [];
+      if (fc && fc.cagr != null) bits.push('売上高は過去 ' + (fc.n - 1) + ' 年で年平均 ' + (fc.cagr >= 0 ? '+' : '') + (fc.cagr * 100).toFixed(1) + '%');
+      if (fc && fc.qYoY != null) bits.push('直近の四半期は前年の同じ時期と比べて売上高 ' + (fc.qYoY >= 0 ? '+' : '') + (fc.qYoY * 100).toFixed(1) + '%');
+      kids.push(el('p', { class: 'note' }, (bits.length ? bits.join('、') + '。' : '') + '「傾きを延ばした来期」は過去の通期の数字に直線を当てて 1 年先へ延ばしただけの機械的な計算で、会社の計画や将来の結果を示すものではありません。'));
+    }
     if (f.q && f.q.length) kids.push(el('h3', null, '四半期の業績（3 か月ごと）'), finTable(f.q, ['売上高', '営業利益', '純利益'], false));
+    if (data.news && data.news.length) {
+      kids.push(el('h3', null, '関連ニュース'), el('ul', { class: 'news' }, ...data.news.filter(n => /^https:\/\//.test(n.url)).map(n => {
+        const d = n.t ? new Date(n.t * 1000) : null;
+        return el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, (d ? (d.getMonth() + 1) + '/' + d.getDate() + '　' : '') + (n.src || '')));
+      })));
+    }
     if (p.about) kids.push(el('h3', null, '事業内容（英語の説明）'), el('p', { class: 'about' }, p.about));
     kids.push(el('p', { class: 'note' }, '数字は無料の公開データによるもので、遅れや抜け、会社発表との差がありえます。投資の判断には会社の開示資料を確かめてください。'));
     box.replaceChildren(...kids);
+  }
+
+  // 通期の数字に直線を当てて 1 年先へ延ばす（機械的な試算）
+  function forecast(a) {
+    const pts = (a || []).filter(r => r[1] != null);
+    if (pts.length < 3) return null;
+    const n = pts.length, line = col => {
+      const ys = pts.map(r => r[col]); if (ys.some(v => v == null)) return null;
+      const mx = (n - 1) / 2, my = ys.reduce((x, y) => x + y, 0) / n;
+      let sxy = 0, sxx = 0; ys.forEach((y, i) => { sxy += (i - mx) * (y - my); sxx += (i - mx) ** 2; });
+      return my + sxy / sxx * (n - mx);
+    };
+    const first = pts[0][1], last = pts[n - 1][1];
+    const q = (cache[state.code].info.fin.q || []).filter(r => r[1] != null), lq = q[q.length - 1];
+    const prevQ = lq && q.find(r => r[0].slice(5, 7) === lq[0].slice(5, 7) && +r[0].slice(0, 4) === +lq[0].slice(0, 4) - 1);
+    return { n, rev: line(1), op: line(2), net: line(3), cagr: first > 0 && last > 0 ? (last / first) ** (1 / (n - 1)) - 1 : null,
+      qYoY: prevQ && prevQ[1] ? lq[1] / prevQ[1] - 1 : null };
+  }
+
+  /* ---------- 似た値動き（今の 40 日の形に近い過去の区間と、その後の 20 日） ---------- */
+  const SIM_COLORS = ['--ma1', '--ma2', '--ma3', '--ema', '--bb'];
+  const ymd = t => { const d = new Date(t * 1000); return d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
+  function renderSim() {
+    const s = symOf(state.code), data = cache[state.code], box = $('simBody'), sim = data && data.sim;
+    $('simTitle').textContent = '似た値動き: ' + (s ? s.name : '');
+    if (!sim || !sim.list.length) { box.replaceChildren(el('p', { class: 'note' }, 'この銘柄に近い値動きは見つかりませんでした。')); return; }
+    const W = 640, H = 320, L = 44, R = 10, T = 12, B = 24, total = sim.win + sim.after;
+    const all = sim.cur.concat(...sim.list.map(m => m.path)), lo = Math.min(...all, 0), hi = Math.max(...all, 0), pad = (hi - lo) * 0.06 || 1;
+    const x = i => L + i / (total - 1) * (W - L - R), y = v => T + (hi + pad - v) / (hi - lo + pad * 2) * (H - T - B);
+    const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('class', 'simchart'); svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '今の値動きと、似ていた過去の値動きの重ね合わせ');
+    const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; svg.append(e); return e; };
+    const muted = css('--muted'), grid = css('--line');
+    const step = (hi - lo) / 4 || 1;
+    for (let v = lo; v <= hi + 1e-9; v += step) { add('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: grid, 'stroke-width': 1 }); add('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: muted }, (v > 0 ? '+' : '') + v.toFixed(0) + '%'); }
+    add('line', { x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: muted, 'stroke-width': 1 });
+    add('line', { x1: x(sim.win - 1), x2: x(sim.win - 1), y1: T, y2: H - B, stroke: muted, 'stroke-dasharray': '4 4' });
+    add('text', { x: x(sim.win - 1) - 6, y: H - 8, 'text-anchor': 'end', 'font-size': 11, fill: muted }, '← 似ている ' + sim.win + ' 日');
+    add('text', { x: x(sim.win - 1) + 6, y: H - 8, 'font-size': 11, fill: muted }, 'その後の ' + sim.after + ' 日 →');
+    const path = (vals, color, w) => add('polyline', { points: vals.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' '), fill: 'none', stroke: color, 'stroke-width': w, 'stroke-linejoin': 'round' });
+    sim.list.forEach((m, i) => path(m.path, css(SIM_COLORS[i % SIM_COLORS.length]), 1.5));
+    path(sim.cur, css('--ink'), 3);
+    const after = sim.list.map(m => m.path[m.path.length - 1] - m.path[sim.win - 1]);
+    const ups = after.filter(v => v > 0).length, avg = after.reduce((a, b) => a + b, 0) / after.length;
+    const sg = v => (v > 0 ? '+' : '') + v.toFixed(1);
+    const items = sim.list.map((m, i) => {
+      const dot = el('span', { class: 'dot' }); dot.style.background = css(SIM_COLORS[i % SIM_COLORS.length]);
+      return el('li', null, dot, el('span', null, m.name + '（' + m.code + '）', el('small', null, ymd(m.from) + ' 〜 ' + ymd(m.to) + '　似ている度合い ' + m.corr.toFixed(2))),
+        el('span', { class: 'num ' + (after[i] > 0 ? 'up' : after[i] < 0 ? 'down' : 'flat') }, 'その後 ' + sg(after[i]) + '%'));
+    });
+    const me = el('span', { class: 'dot' }); me.style.background = css('--ink'); me.style.height = '4px';
+    box.replaceChildren(svg,
+      el('ul', { class: 'simlist' }, el('li', null, me, el('span', null, (s ? s.name : '') + '（今）', el('small', null, '直近 ' + sim.win + ' 営業日')), el('span')), ...items),
+      el('p', { class: 'note' }, '似ていた ' + after.length + ' 例のうち、その後 ' + sim.after + ' 営業日で上がったのは ' + ups + ' 例、平均は ' + sg(avg) + '% でした（区間の最終日からの値動き。縦軸は区間の初日からの変化率）。'),
+      el('p', { class: 'note' }, '探す範囲はウォッチリストの銘柄の日足（最長 10 年）です。形が似ているだけで、同じ動きが続くことを示すものではありません。'));
   }
 
   /* ---------- アラート ---------- */
@@ -424,6 +512,7 @@
     $('closeList').onclick = () => document.body.classList.remove('listOpen');
     $('filter').oninput = renderList;
     $('openInfo').onclick = () => { renderInfo(); openSheet('infoSheet'); };
+    $('openSim').onclick = () => { renderSim(); openSheet('simSheet'); };
     $('openInd').onclick = () => { renderInd(); openSheet('indSheet'); };
     $('openAlert').onclick = () => { const s = symOf(state.code); if (s && !$('alPrice').value) $('alPrice').value = s.last; openSheet('alertSheet'); };
     document.querySelectorAll('.sheet:not(#passSheet)').forEach(sh => sh.addEventListener('click', e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; }));

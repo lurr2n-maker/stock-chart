@@ -214,6 +214,25 @@ def fetch_news(name, code, limit=10):
     return news_search(f'"{name}" {code} when:60d', limit)
 
 
+ROUNDUP = re.compile(r"パラボリック|一目均衡|ゴールデンクロス|デッドクロス|MACD|RSI|ボリンジャー|テクニカル|\d+\s*銘柄|銘柄一覧|ランキング|"
+                     r"値上がり率|値下がり率|出来高変化率|売買代金|年初来(高値|安値)更新|ストップ(高|安).*(銘柄|一覧)|"
+                     r"(大引け|前引け|寄り付き|前場|後場)[）)]?\s*[＝=]|信用残|レーティング日報|格付け?一覧|本日の【|"
+                     r"今の株価の理由|の業績・財務|:\s*決算情報$|株価・株式情報|掲示板|株主優待はある")
+
+
+def about_company(items, name, code):
+    """銘柄の一覧やテクニカルのまとめのような記事を外し、題名に会社名か番号が入っている記事だけ残す。"""
+    key = unicodedata.normalize("NFKC", name).lower()
+    out = []
+    for x in items:
+        title = unicodedata.normalize("NFKC", x["title"])
+        at = title.lower().find(key)
+        if ROUNDUP.search(title) or not (0 <= at <= 45 or code in title):  # 会社名が題名の後ろのほうにしか出ない市況記事も外す
+            continue
+        out.append(x)
+    return out
+
+
 TDNET = "https://webapi.yanoshin.jp/webapi/tdnet/list/{code}.json?limit=300"
 
 
@@ -265,7 +284,7 @@ def find_moves(d, name, code, news, disc=(), keep=14, extra=6):
         left -= 1  # 1 年ぶんの検索に無かった日は、その日の前後だけを探し直す（回数を絞る）
         day = lambda t: datetime.fromtimestamp(t + JST, timezone.utc).strftime("%Y-%m-%d")
         try:
-            attach(m, news_search(f'"{name}" {code} after:{day(m["from"] - 86400)} before:{day(m["to"] + 86400)}', 30))
+            attach(m, about_company(news_search(f'"{name}" {code} after:{day(m["from"] - 86400)} before:{day(m["to"] + 86400)}', 30), name, code))
         except Exception:
             pass
     moves.sort(key=lambda m: m["t"])
@@ -642,7 +661,7 @@ def main():
             if not s["y"].startswith("^"):
                 data["info"] = fetch_info(s["y"])
                 try:
-                    year = news_search(f'"{s["name"]}" {s["code"]} when:1y', 100)
+                    year = about_company(news_search(f'"{s["name"]}" {s["code"]} when:1y', 100), s["name"], s["code"])
                     data["news"] = year[:10]
                     disc = []
                     try:

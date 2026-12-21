@@ -112,7 +112,7 @@ def lookup_name(sym):
 FUND = ("https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
         "?type={types}&period1=1400000000&period2={now}")
 SUMMARY = ("https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}"
-           "?modules=assetProfile,summaryDetail,defaultKeyStatistics,financialData,price,earningsTrend&lang=ja-JP&region=JP&crumb={crumb}")
+           "?modules=assetProfile,summaryDetail,defaultKeyStatistics,financialData,price,earningsTrend,calendarEvents&lang=ja-JP&region=JP&crumb={crumb}")
 ANNUAL = ["OperatingRevenue", "OperatingIncome", "NetIncome", "TotalAssets", "StockholdersEquity", "OperatingCashFlow", "FreeCashFlow"]
 QUARTER = ["OperatingRevenue", "OperatingIncome", "NetIncome"]
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -169,7 +169,15 @@ def fetch_profile(sym):
         "margin": raw("financialData", "operatingMargins"),
         "hi52": raw("summaryDetail", "fiftyTwoWeekHigh"), "lo52": raw("summaryDetail", "fiftyTwoWeekLow"),
         "est": estimates(res),
+        "earn": earnings_date(res),
     }
+
+
+def earnings_date(res):
+    """次の決算発表日。取得元は日程が近づくまで空のことが多い。"""
+    e = (res.get("calendarEvents") or {}).get("earnings") or {}
+    days = sorted(d["fmt"] for d in e.get("earningsDate") or [] if d.get("fmt"))
+    return {"d": days, "est": bool(e.get("isEarningsDateEstimate"))} if days else None
 
 
 def estimates(res):
@@ -204,6 +212,48 @@ NEWS = "https://news.google.com/rss/search?q={q}&hl=ja&gl=JP&ceid=JP:ja"
 
 def fetch_news(name, code, limit=10):
     return news_search(f'"{name}" {code} when:60d', limit)
+
+
+def find_moves(d, name, code, news, keep=14, extra=6):
+    """直近 1 年で大きく動いた日（前日比や寄り付きの窓）を拾い、前日の引け後から当日までのニュースを結び付ける。"""
+    rows = d[-250:]
+    if len(rows) < 30:
+        return []
+    chg = [abs(rows[i][4] / rows[i - 1][4] - 1) for i in range(1, len(rows))]
+    usual = sorted(chg)[len(chg) // 2]
+    moves = []
+    for i in range(1, len(rows)):
+        pc, r = rows[i - 1][4], rows[i]
+        c, g = r[4] / pc - 1, r[1] / pc - 1
+        if abs(c) >= max(0.07, usual * 3.5) or abs(g) >= max(0.05, usual * 2.5):
+            # 前日の 15 時（引けの少し前）から当日の終わりまでに出た記事を対象にする。時刻は日本時間の日付を UTC に直す
+            moves.append({"t": r[0], "chg": round(c * 100, 1), "gap": round(g * 100, 1),
+                          "from": rows[i - 1][0] - JST + 15 * 3600, "to": r[0] - JST + 86400})
+    moves = sorted(moves, key=lambda m: -max(abs(m["chg"]), abs(m["gap"])))[:keep]
+
+    def attach(m, items):
+        hit = sorted((x for x in items if m["from"] <= x["t"] < m["to"]), key=lambda x: x["t"])
+        m["items"] = [{"t": x["t"], "title": x["title"], "src": x["src"], "url": x["url"]} for x in hit[:3]]
+        return bool(hit)
+
+    left = extra
+    for m in moves:
+        if attach(m, news) or left <= 0:
+            continue
+        left -= 1  # 1 年ぶんの検索に無かった日は、その日の前後だけを探し直す（回数を絞る）
+        day = lambda t: datetime.fromtimestamp(t + JST, timezone.utc).strftime("%Y-%m-%d")
+        try:
+            attach(m, news_search(f'"{name}" {code} after:{day(m["from"] - 86400)} before:{day(m["to"] + 86400)}', 30))
+        except Exception:
+            pass
+    moves.sort(key=lambda m: m["t"])
+    days = [r[0] for r in rows]
+    for prev, m in zip(moves, moves[1:]):  # 記事が無い日が、記事のある急変の翌営業日なら、その続きとして前日の記事を出す
+        if not m["items"] and prev["items"] and days.index(m["t"]) - days.index(prev["t"]) == 1:
+            m["items"], m["cont"] = prev["items"], True
+    for m in moves:
+        del m["from"], m["to"]
+    return moves
 
 
 _events = {}
@@ -570,7 +620,9 @@ def main():
             if not s["y"].startswith("^"):
                 data["info"] = fetch_info(s["y"])
                 try:
-                    data["news"] = fetch_news(s["name"], s["code"])
+                    year = news_search(f'"{s["name"]}" {s["code"]} when:1y', 100)
+                    data["news"] = year[:10]
+                    data["moves"] = find_moves(data["d"], s["name"], s["code"], year)
                 except Exception as e:
                     print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
                 if s["code"] in margin:

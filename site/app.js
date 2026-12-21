@@ -37,6 +37,7 @@
 
   const state = { code: null, tf: 'd' };
   let index = null, chart = null, candle = null, rowsNow = [], calc = {}, dec = 0, patsNow = [];
+  let movesNow = [];
   let patLines = ls.get('kabu.patLines', true), simFan = ls.get('kabu.simFan', true);
   const cache = {}, frames = {};
   const ind = Object.assign({}, IND_DEF, ls.get('kabu.ind', {}));
@@ -263,17 +264,32 @@
     }
     patsNow = window.KabuPatterns ? window.KabuPatterns.find(rows, v => fmt(v, decOf(Math.round(v * 10 ** dec) / 10 ** dec)), ymd) : [];
     $('openPat').textContent = patsNow.length ? '形 ' + patsNow.length : '形';
+    const byT = new Map(rows.map((r, i) => [r[0], i]));
+    movesNow = state.tf === 'd' ? (data.moves || []).filter(m => byT.has(m.t)).map(m => Object.assign({ i: byT.get(m.t) }, m)) : [];
+    $('moveNote').hidden = true;
     const sim = state.tf === 'd' && simFan && data.sim && data.sim.fan ? data.sim : null;
-    try { candle.attachPrimitive(overlay(patLines ? patsNow : [], sim, rows)); } catch (e) { /* 重ねる図は無くてもチャートは出る */ }
+    try { candle.attachPrimitive(overlay(patLines ? patsNow : [], sim, rows, movesNow)); } catch (e) { /* 重ねる図は無くてもチャートは出る */ }
     if (sim) chart.timeScale().applyOptions({ rightOffset: sim.after + 3 });
     const n = rows.length;
     chart.timeScale().setVisibleLogicalRange(range || { from: Math.max(0, n - 110), to: n + (sim ? sim.after + 3 : 4) });
     const byTime = new Map(rows.map((r, i) => [r[0], i]));
-    chart.subscribeCrosshairMove(p => legend(p && p.time != null && byTime.has(p.time) ? byTime.get(p.time) : n - 1));
+    chart.subscribeCrosshairMove(p => { const i = p && p.time != null && byTime.has(p.time) ? byTime.get(p.time) : n - 1; legend(i); if (p && p.time != null) moveNote(i); });
     legend(n - 1);
   }
   /* チャートの上に、形（半透明の塗りと線）と、似た例のその後の幅を重ねて描く */
-  function overlay(pats, sim, rows) {
+  function moveNote(i) { // 大きく動いた日にカーソルや指を合わせたら、その日のニュースを出す（× を押すまで残す）
+    const m = movesNow.find(x => x.i === i); if (!m) return;
+    const box = $('moveNote'), up = m.chg > 0;
+    const close = el('button', { type: 'button', 'aria-label': '閉じる', onclick: () => { box.hidden = true; } }, '×');
+    box.replaceChildren(close,
+      el('b', null, ymd(m.t) + '　', el('span', { class: 'num ' + (up ? 'up' : 'down') }, '前日比 ' + sg2(m.chg) + '%'), Math.abs(m.gap) >= 3 ? '　寄り付きで ' + sg2(m.gap) + '%' : ''),
+      m.cont ? el('small', null, 'この日の記事は見つからず、前の営業日の大きな動きの続きとみられます。前の営業日の記事：') : '',
+      m.items.length ? el('ul', { class: 'news' }, ...m.items.map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, md(n.t) + '　' + (n.src || '')))))
+        : el('small', null, 'この日の前後に結び付くニュースは見つかりませんでした。'),
+      el('small', null, '前日の引け後から当日までに出た記事を自動で結び付けています。値動きの原因とは限りません。'));
+    box.hidden = false;
+  }
+  function overlay(pats, sim, rows, moves) {
     let ch = null, se = null;
     const tones = { up: css('--up'), down: css('--down'), flat: css('--accent') }, ink = css('--ink'), bg = css('--bg'), font = '12px ' + css('--font');
     const draw = g => {
@@ -303,6 +319,17 @@
         }
         if (top && (p.zig || (p.lines || []).length)) label(p.name.split('（')[0], top[0], top[1] - 14, c);
       }
+      const sp = (X(1) != null && X(0) != null) ? X(1) - X(0) : 0;
+      (moves || []).forEach((m, k) => {
+        const r = rows[m.i], x = X(m.i), up = m.chg > 0, y = Y(up ? r[2] : r[3]); if (x == null || y == null) return;
+        const c = up ? tones.up : tones.down, yy = y + (up ? -12 : 12);
+        g.beginPath(); g.moveTo(x, yy - 6); g.lineTo(x + 6, yy); g.lineTo(x, yy + 6); g.lineTo(x - 6, yy); g.closePath();
+        g.fillStyle = m.items.length ? c : rgba(c, 0.35); g.fill(); g.strokeStyle = bg; g.lineWidth = 1.5; g.stroke();
+        if (sp >= 5) { // 拡大しているときだけ文字を出す
+          const t = m.items.length ? m.items[0].title : '', cut = sp >= 12 ? 26 : 14;
+          label(sg2(m.chg) + '%' + (t ? '　' + (t.length > cut ? t.slice(0, cut) + '…' : t) : ''), x, yy + (up ? -18 : 18) + (k % 2 ? (up ? -20 : 20) : 0), c, 'center');
+        }
+      });
       if (sim) {
         const n = rows.length - 1, base = rows[n][4], at = (arr, k) => [n + k + 1, base * (1 + arr[k] / 100)];
         const hi = sim.fan.hi.map((v, k) => at(sim.fan.hi, k)), lo = sim.fan.lo.map((v, k) => at(sim.fan.lo, k)), med = sim.fan.med.map((v, k) => at(sim.fan.med, k));
@@ -611,10 +638,18 @@
     const data = cache[state.code];
     return ((data && data.events) || []).map(g => Object.assign({ own: true }, g)).concat((index && index.events) || []);
   }
+  function earnChip() {
+    const data = cache[state.code], e = data && data.info && data.info.prof && data.info.prof.earn; if (!e || !e.d.length) return null;
+    const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), from = e.d[0], to = e.d[e.d.length - 1];
+    if (to < today) return null; // 過ぎた日付は出さない
+    const left = Math.round((Date.parse(from) - Date.parse(today)) / 86400e3), sh = d => +d.slice(5, 7) + '/' + +d.slice(8, 10);
+    return el('div', { class: 'earn' }, el('b', null, '決算発表'), el('span', null, sh(from) + (to !== from ? ' 〜 ' + sh(to) : '') + '（' + (left > 0 ? 'あと ' + left + ' 日' : left === 0 ? '今日' : '期間中') + '）'),
+      el('small', null, e.est ? '取得元の見込み。会社の発表で確かめてください' : '取得元に載っている予定日'));
+  }
   function renderEvents() {
-    const box = $('events'), groups = eventGroups();
-    box.hidden = !groups.length; if (!groups.length) return;
-    box.replaceChildren(el('span', { class: 'evHead' }, '政策・イベント'), ...groups.map((g, i) => {
+    const box = $('events'), groups = eventGroups(), earn = earnChip();
+    box.hidden = !groups.length && !earn; if (box.hidden) return;
+    box.replaceChildren(el('span', { class: 'evHead' }, '政策・イベント'), earn || '', ...groups.map((g, i) => {
       const it = g.items[0];
       return el('button', { type: 'button', class: g.own ? 'own' : '', onclick: () => { renderEventSheet(i); openSheet('evSheet'); } },
         el('b', null, g.label), el('span', null, it.title), el('small', null, it.t ? md(it.t) : ''));
@@ -629,7 +664,7 @@
       kids.push(h, el('ul', { class: 'news' }, ...g.items.map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, (n.t ? md(n.t) + '　' : '') + (n.src || ''))))));
       if (i === focus) setTimeout(() => h.scrollIntoView({ block: 'start' }), 0);
     });
-    kids.push(el('p', { class: 'note' }, '銘柄ごとに決めたテーマの検索語で、直近 14 日のニュースの見出しを自動で拾っています。この銘柄に直接関係しない記事や、海外の記事が混ざることがあります。決算発表の予定日は、取得元に載っていないため出していません。'));
+    kids.push(el('p', { class: 'note' }, '銘柄ごとに決めたテーマの検索語で、直近 14 日のニュースの見出しを自動で拾っています。この銘柄に直接関係しない記事や、海外の記事が混ざることがあります。決算発表の予定日は、取得元に日程が載った銘柄だけ帯の先頭に出ます。'));
     $('evBody').replaceChildren(...kids);
   }
 

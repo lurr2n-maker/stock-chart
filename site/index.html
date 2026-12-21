@@ -96,11 +96,21 @@ table.scr thead th{position:sticky;top:0;background:var(--panel)}
 #banner{background:var(--warn-bg);color:var(--ink);border-bottom:1px solid var(--line);padding:8px 16px;display:flex;flex-direction:column;gap:6px;font-size:14px}
 #banner div{display:flex;gap:10px;align-items:center;justify-content:space-between}
 #banner strong{color:var(--warn)}
+#moveNote{position:absolute;left:8px;bottom:34px;z-index:5;width:min(360px,calc(100% - 80px));max-height:45%;overflow:auto;padding:10px 12px;border-radius:12px;background:var(--panel);border:1px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.25);font-size:13px;display:flex;flex-direction:column;gap:6px}
+#moveNote[hidden]{display:none}
+#moveNote>button{position:absolute;top:4px;right:4px;border:0;background:none;font-size:18px;padding:4px 8px;min-height:0}
+#moveNote>small{color:var(--muted);font-size:11px}
+#moveNote .news a{font-size:13px}
+#moveNote .news li{padding:5px 0}
 #events{display:flex;gap:8px;align-items:stretch;padding:8px 16px;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--warn-bg);scrollbar-width:none}
 #events::-webkit-scrollbar{display:none}
 #events .evHead{flex:none;align-self:center;font-size:12px;font-weight:700;color:var(--warn);white-space:nowrap}
 #events button{flex:none;display:grid;grid-template-columns:auto auto;gap:2px 8px;max-width:270px;text-align:left;padding:6px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--muted)}
 #events button.own{border-left-color:var(--accent)}
+#events .earn{flex:none;display:flex;flex-direction:column;justify-content:center;gap:2px;padding:6px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--warn);border-left:3px solid var(--warn)}
+#events .earn b{font-size:12px;color:var(--warn)}
+#events .earn span{font-size:14px;font-family:var(--num);white-space:nowrap}
+#events .earn small{font-size:11px;color:var(--muted);white-space:nowrap}
 #events button b{font-size:12px;white-space:nowrap}
 #events button small{font-size:11px;color:var(--muted);justify-self:end;font-family:var(--num)}
 #events button span{grid-column:1/-1;font-size:13px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -206,6 +216,7 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
   <div id="chartWrap">
     <div id="chart"></div>
     <div id="legend"></div>
+    <div id="moveNote" hidden></div>
     <div id="msg">株価を読み込んでいます</div>
   </div>
   <div id="foot"><span><span id="updated"></span> <a id="ghLink" target="_blank" rel="noopener" hidden>株価を更新する</a></span><span>株価はリアルタイムではありません。更新した時点の値です。</span></div>
@@ -283,7 +294,7 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/5.0.8/lightweight-charts.standalone.production.js"></script>
-<script src="patterns.js?v=20261222c"></script>
-<script src="app.js?v=20261222c"></script>
+<script src="patterns.js?v=20261222e"></script>
+<script src="app.js?v=20261222e"></script>
 </body>
 </html>

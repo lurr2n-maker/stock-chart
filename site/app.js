@@ -37,7 +37,7 @@
 
   const state = { code: null, tf: 'd' };
   let index = null, chart = null, candle = null, rowsNow = [], calc = {}, dec = 0, patsNow = [];
-  let patLines = ls.get('kabu.patLines', true);
+  let patLines = ls.get('kabu.patLines', true), simFan = ls.get('kabu.simFan', true);
   const cache = {}, frames = {};
   const ind = Object.assign({}, IND_DEF, ls.get('kabu.ind', {}));
   for (const k in IND_DEF) ind[k] = Object.assign({}, IND_DEF[k], ind[k]);
@@ -263,23 +263,62 @@
     }
     patsNow = window.KabuPatterns ? window.KabuPatterns.find(rows, v => fmt(v, decOf(Math.round(v * 10 ** dec) / 10 ** dec)), ymd) : [];
     $('openPat').textContent = patsNow.length ? '形 ' + patsNow.length : '形';
-    if (patLines && patsNow.length) {
-      const acc = css('--accent'), marks = [];
-      for (const p of patsNow) {
-        for (const l of p.lines) {
-          const s = chart.addSeries(LC.LineSeries, Object.assign({ color: acc, lineWidth: 2, lineStyle: 2, autoscaleInfoProvider: () => null }, quiet));
-          s.setData([{ time: l.a[0], value: l.a[1] }, { time: l.b[0], value: l.b[1] }]);
-        }
-        for (const m of p.marks) if (m.text) marks.push({ time: m.time, position: m.up ? 'belowBar' : 'aboveBar', shape: m.up ? 'arrowUp' : 'arrowDown', color: acc, text: m.text });
-      }
-      marks.sort((a, b) => a.time - b.time);
-      try { if (marks.length && LC.createSeriesMarkers) LC.createSeriesMarkers(candle, marks); } catch (e) { /* 印は無くても線と解説は出る */ }
-    }
+    const sim = state.tf === 'd' && simFan && data.sim && data.sim.fan ? data.sim : null;
+    try { candle.attachPrimitive(overlay(patLines ? patsNow : [], sim, rows)); } catch (e) { /* 重ねる図は無くてもチャートは出る */ }
+    if (sim) chart.timeScale().applyOptions({ rightOffset: sim.after + 3 });
     const n = rows.length;
-    chart.timeScale().setVisibleLogicalRange(range || { from: Math.max(0, n - 110), to: n + 4 });
+    chart.timeScale().setVisibleLogicalRange(range || { from: Math.max(0, n - 110), to: n + (sim ? sim.after + 3 : 4) });
     const byTime = new Map(rows.map((r, i) => [r[0], i]));
     chart.subscribeCrosshairMove(p => legend(p && p.time != null && byTime.has(p.time) ? byTime.get(p.time) : n - 1));
     legend(n - 1);
+  }
+  /* チャートの上に、形（半透明の塗りと線）と、似た例のその後の幅を重ねて描く */
+  function overlay(pats, sim, rows) {
+    let ch = null, se = null;
+    const tones = { up: css('--up'), down: css('--down'), flat: css('--accent') }, ink = css('--ink'), bg = css('--bg'), font = '12px ' + css('--font');
+    const draw = g => {
+      const ts = ch.timeScale(), X = i => ts.logicalToCoordinate(i), Y = v => se.priceToCoordinate(v);
+      const xy = pts => { const o = pts.map(q => [X(q[0]), Y(q[1])]); return o.some(q => q[0] == null || q[1] == null) ? null : o; };
+      const trace = (o, close) => { g.beginPath(); o.forEach((q, k) => k ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); if (close) g.closePath(); };
+      const label = (text, x, y, color, align) => {
+        g.font = font; const w = g.measureText(text).width + 10, lx = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+        g.fillStyle = rgba(bg, 0.8); g.beginPath(); g.roundRect(lx, y - 9, w, 18, 5); g.fill();
+        g.fillStyle = color; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText(text, lx + 5, y + 0.5);
+      };
+      g.lineJoin = g.lineCap = 'round';
+      for (const p of pats) {
+        const c = tones[p.tone] || tones.flat; let top = null;
+        for (const f of p.fills || []) { const o = xy(f); if (!o) continue; trace(o, true); g.fillStyle = rgba(c, 0.16); g.fill(); for (const q of o) if (!top || q[1] < top[1] || (q[1] === top[1] && q[0] < top[0])) top = q; }
+        if (p.zig) { const o = xy(p.zig); if (o) { trace(o); g.strokeStyle = rgba(c, 0.5); g.lineWidth = 4; g.setLineDash([]); g.stroke(); } }
+        for (const l of p.lines || []) {
+          const o = xy([l.a, l.b]); if (!o) continue;
+          trace(o); g.strokeStyle = rgba(c, 0.9); g.lineWidth = 1.5; g.setLineDash(l.dash ? [5, 4] : []); g.stroke(); g.setLineDash([]);
+          if (l.text) label(l.text, o[1][0], o[1][1] - 12, c, 'right');
+        }
+        for (const m of p.marks || []) {
+          const o = xy([[m.i, m.p]]); if (!o) continue; const [x, y] = o[0];
+          g.beginPath(); g.arc(x, y, 4, 0, 7); g.fillStyle = c; g.fill();
+          if (m.ring) { g.beginPath(); g.arc(x, y, 11, 0, 7); g.strokeStyle = rgba(c, 0.8); g.lineWidth = 2; g.stroke(); }
+          if (m.text) label(m.text, x, y + (m.up ? 20 : -20), c, 'center');
+        }
+        if (top && (p.zig || (p.lines || []).length)) label(p.name.split('（')[0], top[0], top[1] - 14, c);
+      }
+      if (sim) {
+        const n = rows.length - 1, base = rows[n][4], at = (arr, k) => [n + k + 1, base * (1 + arr[k] / 100)];
+        const hi = sim.fan.hi.map((v, k) => at(sim.fan.hi, k)), lo = sim.fan.lo.map((v, k) => at(sim.fan.lo, k)), med = sim.fan.med.map((v, k) => at(sim.fan.med, k));
+        const band = xy([[n, base]].concat(hi, lo.slice().reverse())), mid = xy([[n, base]].concat(med));
+        if (band && mid) {
+          trace(band, true); g.fillStyle = rgba(ink, 0.13); g.fill();
+          trace(mid); g.strokeStyle = rgba(ink, 0.8); g.lineWidth = 2; g.setLineDash([6, 4]); g.stroke(); g.setLineDash([]);
+          const e = mid[mid.length - 1], st = sim.stat[sim.stat.length - 1];
+          label('似た ' + sim.n + ' 例の中央 ' + sg2(st.med) + '%', e[0], e[1], ink, 'right');
+        }
+      }
+    };
+    return {
+      attached(p) { ch = p.chart; se = p.series; }, detached() { ch = se = null; }, updateAllViews() {},
+      paneViews() { return [{ zOrder: () => 'top', renderer: () => ({ draw: t => t.useMediaCoordinateSpace(s => { if (ch) { s.context.save(); try { draw(s.context); } finally { s.context.restore(); } } }) }) }]; },
+    };
   }
   function legend(i) {
     const r = rowsNow[i], box = $('legend'); if (!r) return;
@@ -513,38 +552,51 @@
   const ymd = t => { const d = new Date(t * 1000); return d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
   function renderSim() {
     const s = symOf(state.code), data = cache[state.code], box = $('simBody'), sim = data && data.sim;
-    $('simTitle').textContent = '似た値動き: ' + (s ? s.name : '');
-    if (!sim || !sim.list.length) { box.replaceChildren(el('p', { class: 'note' }, 'この銘柄に近い値動きは見つかりませんでした。')); return; }
-    const W = 640, H = 320, L = 44, R = 10, T = 12, B = 24, total = sim.win + sim.after;
-    const all = sim.cur.concat(...sim.list.map(m => m.path)), lo = Math.min(...all, 0), hi = Math.max(...all, 0), pad = (hi - lo) * 0.06 || 1;
-    const x = i => L + i / (total - 1) * (W - L - R), y = v => T + (hi + pad - v) / (hi - lo + pad * 2) * (H - T - B);
+    $('simTitle').textContent = '似た動きと、その後: ' + (s ? s.name : '');
+    if (!sim || !sim.list.length || !sim.fan) { box.replaceChildren(el('p', { class: 'note' }, 'この銘柄に近い値動きは見つかりませんでした。')); return; }
+    const end = sim.cur[sim.win - 1], on = v => ((1 + end / 100) * (1 + v / 100) - 1) * 100; // 区間の最終日からの % を、初日からの % に直す
+    const hi = sim.fan.hi.map(on), lo = sim.fan.lo.map(on), med = sim.fan.med.map(on);
+    const W = 640, H = 340, L = 46, R = 12, T = 12, B = 24, total = sim.win + sim.after;
+    const all = sim.cur.concat(hi, lo, ...sim.list.map(m => m.path)), mn = Math.min(...all, 0), mx = Math.max(...all, 0), pad = (mx - mn) * 0.06 || 1;
+    const x = i => L + i / (total - 1) * (W - L - R), y = v => T + (mx + pad - v) / (mx - mn + pad * 2) * (H - T - B);
     const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('class', 'simchart'); svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', '今の値動きと、似ていた過去の値動きの重ね合わせ');
+    svg.setAttribute('aria-label', '今の値動きと、似ていた過去の例がその後にたどった幅');
     const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; svg.append(e); return e; };
-    const muted = css('--muted'), grid = css('--line');
-    const step = (hi - lo) / 4 || 1;
-    for (let v = lo; v <= hi + 1e-9; v += step) { add('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: grid, 'stroke-width': 1 }); add('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: muted }, (v > 0 ? '+' : '') + v.toFixed(0) + '%'); }
-    add('line', { x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: muted, 'stroke-width': 1 });
+    const muted = css('--muted'), grid = css('--line'), ink = css('--ink');
+    const step = (mx - mn) / 4 || 1;
+    for (let v = mn; v <= mx + 1e-9; v += step) { add('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: grid, 'stroke-width': 1 }); add('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: muted }, (v > 0 ? '+' : '') + v.toFixed(0) + '%'); }
     add('line', { x1: x(sim.win - 1), x2: x(sim.win - 1), y1: T, y2: H - B, stroke: muted, 'stroke-dasharray': '4 4' });
-    add('text', { x: x(sim.win - 1) - 6, y: H - 8, 'text-anchor': 'end', 'font-size': 11, fill: muted }, '← 似ている ' + sim.win + ' 日');
-    add('text', { x: x(sim.win - 1) + 6, y: H - 8, 'font-size': 11, fill: muted }, 'その後の ' + sim.after + ' 日 →');
-    const path = (vals, color, w) => add('polyline', { points: vals.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' '), fill: 'none', stroke: color, 'stroke-width': w, 'stroke-linejoin': 'round' });
-    sim.list.forEach((m, i) => path(m.path, css(SIM_COLORS[i % SIM_COLORS.length]), 1.5));
-    path(sim.cur, css('--ink'), 3);
-    const after = sim.list.map(m => m.path[m.path.length - 1] - m.path[sim.win - 1]);
-    const ups = after.filter(v => v > 0).length, avg = after.reduce((a, b) => a + b, 0) / after.length;
-    const sg = v => (v > 0 ? '+' : '') + v.toFixed(1);
+    add('text', { x: x(sim.win - 1) - 6, y: H - 8, 'text-anchor': 'end', 'font-size': 11, fill: muted }, '← 直近 ' + sim.win + ' 日');
+    add('text', { x: x(sim.win - 1) + 6, y: H - 8, 'font-size': 11, fill: muted }, '似た例のその後 ' + sim.after + ' 日 →');
+    const P = (i, v) => x(i).toFixed(1) + ',' + y(v).toFixed(1), w0 = sim.win - 1;
+    add('polygon', { points: [P(w0, end)].concat(hi.map((v, k) => P(w0 + k + 1, v)), lo.map((v, k) => P(w0 + k + 1, v)).reverse()).join(' '), fill: ink, 'fill-opacity': 0.14 });
+    const path = (vals, color, w, from, extra) => add('polyline', Object.assign({ points: vals.map((v, i) => P((from || 0) + i, v)).join(' '), fill: 'none', stroke: color, 'stroke-width': w, 'stroke-linejoin': 'round' }, extra));
+    sim.list.forEach((m, i) => path(m.path, css(SIM_COLORS[i % SIM_COLORS.length]), 1.2, 0, { 'stroke-opacity': 0.7 }));
+    path([end].concat(med), ink, 2.5, w0, { 'stroke-dasharray': '6 4' });
+    path(sim.cur, ink, 3);
+    const tiles = sim.stat.map(t => el('div', { class: 'tile' }, el('small', null, t.day + ' 営業日後'),
+      el('b', { class: 'num ' + (t.med > 0 ? 'up' : t.med < 0 ? 'down' : 'flat') }, sg2(t.med) + '%'),
+      el('small', null, '上がった例 ' + t.up + ' / ' + sim.n), el('small', null, '半分は ' + sg2(t.lo) + '% 〜 ' + sg2(t.hi) + '%'), el('small', null, '全体は ' + sg2(t.min) + '% 〜 ' + sg2(t.max) + '%')));
+    const last = sim.stat[sim.stat.length - 1], rate = Math.round(last.up / sim.n * 100);
+    const lean = sim.base ? (Math.abs(rate - sim.base.up) < 10 ? 'ふだんとほぼ変わらず、この形からはっきりした傾きは読み取れません。' : rate > sim.base.up ? 'ふだんより上がった例が多めです。' : 'ふだんより下がった例が多めです。') : '';
+    const after = sim.list.map(m => (m.path[m.path.length - 1] + 100) / (m.path[sim.win - 1] + 100) * 100 - 100);
     const items = sim.list.map((m, i) => {
       const dot = el('span', { class: 'dot' }); dot.style.background = css(SIM_COLORS[i % SIM_COLORS.length]);
       return el('li', null, dot, el('span', null, m.name + '（' + m.code + '）', el('small', null, ymd(m.from) + ' 〜 ' + ymd(m.to) + '　似ている度合い ' + m.corr.toFixed(2))),
-        el('span', { class: 'num ' + (after[i] > 0 ? 'up' : after[i] < 0 ? 'down' : 'flat') }, 'その後 ' + sg(after[i]) + '%'));
+        el('span', { class: 'num ' + (after[i] > 0 ? 'up' : after[i] < 0 ? 'down' : 'flat') }, 'その後 ' + sg2(after[i]) + '%'));
     });
-    const me = el('span', { class: 'dot' }); me.style.background = css('--ink'); me.style.height = '4px';
-    box.replaceChildren(svg,
-      el('ul', { class: 'simlist' }, el('li', null, me, el('span', null, (s ? s.name : '') + '（今）', el('small', null, '直近 ' + sim.win + ' 営業日')), el('span')), ...items),
-      el('p', { class: 'note' }, '似ていた ' + after.length + ' 例のうち、その後 ' + sim.after + ' 営業日で上がったのは ' + ups + ' 例、平均は ' + sg(avg) + '% でした（区間の最終日からの値動き。縦軸は区間の初日からの変化率）。'),
-      el('p', { class: 'note' }, '探す範囲はウォッチリストの銘柄の日足（最長 10 年）です。形が似ているだけで、同じ動きが続くことを示すものではありません。'));
+    const sw = el('input', { type: 'checkbox' }); sw.checked = simFan;
+    sw.onchange = () => { simFan = sw.checked; ls.set('kabu.simFan', simFan); build(false); };
+    box.replaceChildren(
+      el('h3', null, '似た ' + sim.n + ' 例は、その後どう動いたか'), el('div', { class: 'tiles' }, ...tiles),
+      el('p', { class: 'note' }, sim.after + ' 営業日後に上がっていたのは ' + sim.n + ' 例中 ' + last.up + ' 例（' + rate + '%）、真ん中の例で ' + sg2(last.med) + '% でした。' + (sim.base ? '全銘柄・全期間でふつうに ' + sim.after + ' 営業日持った場合は、上がる割合 ' + sim.base.up + '%、真ん中 ' + sg2(sim.base.med) + '% です。' + lean : '')),
+      svg,
+      el('p', { class: 'note' }, '太い線が今の値動き、点線が似た例の真ん中、うすい帯が似た例の半分が収まった幅です。細い色の線は特に近かった 5 例です。'),
+      el('label', { class: 'row' }, sw, ' この幅を日足チャートの右側にも出す'),
+      el('h3', null, '特に近かった 5 例'), el('ul', { class: 'simlist' }, ...items),
+      el('p', { class: 'note' }, '東証の ' + sim.pool.toLocaleString('ja-JP') + ' 銘柄の過去 5 年の日足から、直近 ' + sim.win + ' 営業日と形が近い区間を 1 銘柄につき 1 つ選び、近い順に ' + sim.n + ' 例を集計しています（似ている度合い ' + sim.corr[0].toFixed(2) + ' 〜 ' + sim.corr[1].toFixed(2) + '）。'),
+      el('p', { class: 'note' }, '過去に形が似ていた例の集計で、同じように動くことを示すものではなく、売買をすすめるものでもありません。例の数は ' + sim.n + ' と少なく、業績やニュースの違いは見ていません。'));
   }
 
   /* ---------- チャートの形 ---------- */

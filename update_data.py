@@ -21,6 +21,7 @@ import secrets
 import shutil
 import sys
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -83,6 +84,8 @@ def fetch(sym, rng, itv):
     rows = {}
     for i, t in enumerate(ts):
         o, h, l, c, v = (q[k][i] for k in ("open", "high", "low", "close", "volume"))
+        if c is None and i == len(ts) - 1 and itv == "1d":  # 夜は最新日の終値だけ空で返ることがある
+            c = (res.get("meta") or {}).get("regularMarketPrice")
         if None in (o, h, l, c):
             continue
         t += JST
@@ -251,7 +254,7 @@ WIN, AFTER = 40, 20
 
 
 JPX_PAGE = "https://www.jpx.co.jp/markets/statistics-equities/misc/01.html"
-SPARK = "https://query1.finance.yahoo.com/v8/finance/spark?symbols={syms}&range=3mo&interval=1d"
+SPARK = "https://query1.finance.yahoo.com/v8/finance/spark?symbols={syms}&range=5y&interval=1d"
 MARKETS = {"プライム（内国株式）": "プライム", "スタンダード（内国株式）": "スタンダード", "グロース（内国株式）": "グロース"}
 
 
@@ -285,7 +288,7 @@ def listed_stocks():
             cells[re.match(r"[A-Z]+", c.get("r")).group()] = text
         market = MARKETS.get(cells.get("D"))
         if market:
-            out.append([str(cells["B"]).split(".")[0], cells.get("C", ""), market, cells.get("F", "")])
+            out.append([str(cells["B"]).split(".")[0], unicodedata.normalize("NFKC", cells.get("C", "")), market, cells.get("F", "")])
     return out
 
 
@@ -310,88 +313,122 @@ def close_stats(c):
             "dev": round((c[n] / (sum(c[-25:]) / 25) - 1) * 100, 1)}
 
 
-def screen_market():
-    """東証の全銘柄から、売られすぎの条件に近いものを拾う。株価は終値だけを 20 銘柄ずつまとめて取る。"""
+def fetch_market():
+    """東証の全銘柄の日足の終値（5 年ぶん）。20 銘柄ずつまとめて取る。[番号, 名前, 市場, 業種, 時刻の並び, 終値の並び] のリスト。"""
     from concurrent.futures import ThreadPoolExecutor
     stocks = listed_stocks()
 
     def batch(part):
         try:
-            res = json.loads(get(SPARK.format(syms=",".join(s[0] + ".T" for s in part))))
+            res = json.loads(get(SPARK.format(syms=",".join(s[0] + ".T" for s in part)), 60))
         except Exception:
             return []
-        rows = []
+        out = []
         for code, name, market, sector in part:
             item = res.get(code + ".T") or {}
-            c = [v for v in item.get("close") or [] if v]
-            if len(c) < 30:
-                continue
-            st = close_stats(c)
-            if st["z"] <= -1.5 or st["ago"] is not None or st["rsi"] <= 30 or st["dev"] <= -10:
-                rows.append([code, name, market, sector, round(c[-1], 1), round((c[-1] / c[-2] - 1) * 100, 2),
-                             st["z"], st["ago"], st["rsi"], st["dev"], (item.get("timestamp") or [0])[-1]])
-        return [len(part)] + rows
+            closes = list(item.get("close") or [])
+            if closes and closes[-1] is None:  # 夜は最新日の終値だけ空で返ることがある
+                closes[-1] = item.get("fulldayPrice")
+            pairs = [(t, v) for t, v in zip(item.get("timestamp") or [], closes) if v]
+            if len(pairs) >= 30:
+                out.append([code, name, market, sector, [t for t, _ in pairs], [v for _, v in pairs]])
+        return out
 
-    seen, rows = 0, []
+    market = []
     with ThreadPoolExecutor(4) as ex:
         for got in ex.map(batch, [stocks[i:i + 20] for i in range(0, len(stocks), 20)]):
-            if got:
-                seen += got[0]
-                rows += got[1:]
-    if seen < len(stocks) * 0.8:
+            market += got
+    if len(market) < len(stocks) * 0.8:
         raise RuntimeError("株価を取れた銘柄が少なすぎる")
+    return market
+
+
+def screen_market(market):
+    """全銘柄から、売られすぎの条件に近いものを拾う。"""
+    rows = []
+    for code, name, mk, sector, ts, c in market:
+        st = close_stats(c[-70:])
+        if st["z"] <= -1.5 or st["ago"] is not None or st["rsi"] <= 30 or st["dev"] <= -10:
+            rows.append([code, name, mk, sector, round(c[-1], 1), round((c[-1] / c[-2] - 1) * 100, 2),
+                         st["z"], st["ago"], st["rsi"], st["dev"], ts[-1]])
     newest = max((r[10] for r in rows), default=0)
     rows = [r[:10] for r in rows if newest - r[10] < 4 * 86400]  # 何日も値が付いていない銘柄は除く
     day = datetime.fromtimestamp(newest + JST, timezone.utc).strftime("%Y-%m-%d") if newest else ""
-    return {"date": day, "total": seen, "rows": rows}
+    return {"date": day, "total": len(market), "rows": rows}
 
 
-def find_similar(datas, top=5):
-    """datas: 取得済みの銘柄データ。各銘柄に sim（似た区間の一覧）を付ける。"""
+POOL = 30  # その後の動きを集計する例の数
+
+
+def find_similar(datas, market, top=5):
+    """ウォッチリストの各銘柄の直近 WIN 日と形が近い区間を全銘柄の過去 5 年から探し、その後 AFTER 日の動きを集計する。"""
     try:
         import numpy as np
         from numpy.lib.stride_tricks import sliding_window_view
     except Exception:
         print("似た値動きの検索は numpy が無いので飛ばす", file=sys.stderr)
         return
-    series = [(d, np.array([r[0] for r in d["d"]]), np.log(np.array([r[4] for r in d["d"]], dtype=float))) for d in datas]
-    for d, t, lc in series:
-        if len(lc) < WIN + 5:
+    qs = [d for d in datas if len(d["d"]) >= WIN + 5]
+    if not qs:
+        return
+    cur = np.array([np.log([r[4] for r in d["d"][-WIN:]]) for d in qs])
+    cur -= cur[:, :1]
+    sd = cur.std(axis=1)
+    sd[sd == 0] = 1
+    qz = ((cur - cur.mean(axis=1, keepdims=True)) / sd[:, None]).T  # WIN × 銘柄数
+    span = cur.max(axis=1) - cur.min(axis=1)
+    codes = [d["code"] for d in qs]
+    cands = [[] for _ in qs]
+    base_up = base_n = 0
+    base_ret = []
+    for m in market:
+        lc = np.log(np.array(m[5], dtype=float))
+        n = len(lc) - WIN - AFTER + 1  # 後ろに AFTER 日分の続きがある区間だけ
+        if n <= 0:
             continue
-        cur = lc[-WIN:] - lc[-WIN]
-        cz = (cur - cur.mean()) / (cur.std() or 1)
-        span = cur.max() - cur.min()
-        cands = []
-        for d2, t2, lc2 in series:
-            n = len(lc2) - WIN - AFTER + 1  # 後ろに AFTER 日分の続きがある区間だけ
-            if n <= 0:
+        w = sliding_window_view(lc, WIN)[:n]
+        rel = w - w[:, :1]
+        s2 = rel.std(axis=1)
+        s2[s2 == 0] = 1
+        corr = ((rel - rel.mean(axis=1, keepdims=True)) / s2[:, None]) @ qz / WIN  # 区間 × 銘柄数
+        span2 = rel.max(axis=1) - rel.min(axis=1)
+        after = lc[WIN - 1 + AFTER: WIN - 1 + AFTER + n] - lc[WIN - 1: WIN - 1 + n]
+        base_up += int((after > 0).sum())
+        base_n += n
+        base_ret.append(after[::5])
+        for k in range(len(qs)):
+            ok = (span2 > span[k] * 0.5) & (span2 < span[k] * 2.0)  # 値幅がかけ離れた区間は除く
+            if m[0] == codes[k]:
+                ok[max(0, n - WIN):] = False  # 自分自身の、今の区間と重なる部分は除く
+            if not ok.any():
                 continue
-            w = sliding_window_view(lc2, WIN)[:n]
-            rel = w - w[:, :1]
-            sd = rel.std(axis=1)
-            sd[sd == 0] = 1
-            corr = ((rel - rel.mean(axis=1, keepdims=True)) / sd[:, None] * cz).mean(axis=1)
-            span2 = rel.max(axis=1) - rel.min(axis=1)
-            ok = (span2 > span * 0.5) & (span2 < span * 2.0)  # 値幅がかけ離れた区間は除く
-            for i in np.argsort(-np.where(ok, corr, -9))[:40]:
-                if ok[i]:
-                    cands.append((float(corr[i]), d2, int(i)))
-        cands.sort(key=lambda x: -x[0])
-        picked = []
-        for c, d2, i in cands:
-            if any(p[1] is d2 and abs(p[2] - i) < WIN for p in picked):
-                continue  # 同じ銘柄のほぼ同じ区間は 1 つだけ
-            picked.append((c, d2, i))
-            if len(picked) == top:
-                break
+            i = int(np.argmax(np.where(ok, corr[:, k], -9)))  # 1 銘柄につき、いちばん近い 1 区間
+            cands[k].append((float(corr[i, k]), m, i))
+    base = {"up": round(base_up / base_n * 100, 1), "med": round(float(np.median(np.concatenate(base_ret))) * 100, 2)} if base_n else None
+    pct = lambda v: round((float(np.exp(v)) - 1) * 100, 2)
+    for k, d in enumerate(qs):
+        best = sorted(cands[k], key=lambda x: -x[0])[:POOL]
+        if len(best) < 5:
+            continue
+        paths = []  # 区間の最終日を 0 とした、その後の動き（対数）
+        for c, m, i in best:
+            lc = np.log(np.array(m[5][i + WIN - 1: i + WIN + AFTER], dtype=float))
+            paths.append(lc[1:] - lc[0])
+        paths = np.array(paths)
+        q1, med, q3 = np.percentile(paths, [25, 50, 75], axis=0)
+        days = [5, 10, AFTER]
         sim = []
-        for c, d2, i in picked:
-            rows = d2["d"][i: i + WIN + AFTER]
-            base = rows[0][4]
-            sim.append({"code": d2["code"], "name": d2["name"], "from": rows[0][0], "to": rows[WIN - 1][0], "corr": round(c, 3),
-                        "path": [round((r[4] / base - 1) * 100, 2) for r in rows]})
-        base = d["d"][-WIN][4]
-        d["sim"] = {"win": WIN, "after": AFTER, "cur": [round((r[4] / base - 1) * 100, 2) for r in d["d"][-WIN:]], "list": sim}
+        for c, m, i in best[:top]:
+            seg = m[5][i: i + WIN + AFTER]
+            day = lambda t: (t + JST) - (t + JST) % 86400
+            sim.append({"code": m[0], "name": m[1], "from": day(m[4][i]), "to": day(m[4][i + WIN - 1]), "corr": round(c, 3),
+                        "path": [round((v / seg[0] - 1) * 100, 2) for v in seg]})
+        b0 = d["d"][-WIN][4]
+        d["sim"] = {"win": WIN, "after": AFTER, "cur": [round((r[4] / b0 - 1) * 100, 2) for r in d["d"][-WIN:]], "list": sim,
+                    "n": len(best), "corr": [round(best[-1][0], 2), round(best[0][0], 2)], "pool": len(market), "base": base,
+                    "fan": {"lo": [pct(v) for v in q1], "med": [pct(v) for v in med], "hi": [pct(v) for v in q3]},
+                    "stat": [{"day": n, "up": int((paths[:, n - 1] > 0).sum()), "med": pct(np.median(paths[:, n - 1])),
+                              "lo": pct(q1[n - 1]), "hi": pct(q3[n - 1]), "min": pct(paths[:, n - 1].min()), "max": pct(paths[:, n - 1].max())} for n in days]}
 
 
 # ---------- 考察（Claude が書いた文章。手元は analysis.json、GitHub 上は非公開の設定 ANALYSIS_B64 から読む） ----------
@@ -523,7 +560,14 @@ def main():
             failed += 1
             print(f"NG {n}/{len(symbols)} {type(e).__name__}", file=sys.stderr)
 
-    find_similar(datas)
+    market = None
+    try:
+        t0 = time.time()
+        market = fetch_market()
+        find_similar(datas, market)
+        print("market", len(market), f"{time.time() - t0:.0f}s")
+    except Exception as e:
+        print("全銘柄の株価を取れない（" + type(e).__name__ + "）", file=sys.stderr)
 
     index = []
     for data in datas:
@@ -535,11 +579,10 @@ def main():
                       "prev": prev[4], "hi": last[2], "lo": last[3]})
     screen_file = None
     try:
-        t0 = time.time()
-        scr = screen_market()
+        scr = screen_market(market)
         screen_file = secrets.token_hex(8) if enc else "screen"
         save(screen_file, scr)
-        print("screen", scr["total"], "hits", len(scr["rows"]), f"{time.time() - t0:.0f}s")
+        print("screen", scr["total"], "hits", len(scr["rows"]))
     except Exception as e:
         print("全銘柄の絞り込みを飛ばす（" + type(e).__name__ + "）", file=sys.stderr)
     save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index, "screen": screen_file})

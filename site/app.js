@@ -275,6 +275,7 @@
     const byTime = new Map(rows.map((r, i) => [r[0], i]));
     chart.subscribeCrosshairMove(p => { const i = p && p.time != null && byTime.has(p.time) ? byTime.get(p.time) : n - 1; legend(i); if (p && p.time != null) moveNote(i); });
     legend(n - 1);
+    renderBelow();
   }
   /* チャートの上に、形（半透明の塗りと線）と、似た例のその後の幅を重ねて描く */
   const hm = t => { const d = new Date((t + 9 * 3600) * 1000); return md(t) + ' ' + d.getUTCHours() + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
@@ -635,6 +636,35 @@
       el('h3', null, '特に近かった 5 例'), el('ul', { class: 'simlist' }, ...items),
       el('p', { class: 'note' }, '東証の ' + sim.pool.toLocaleString('ja-JP') + ' 銘柄の過去 5 年の日足から、直近 ' + sim.win + ' 営業日と形が近い区間を 1 銘柄につき 1 つ選び、近い順に ' + sim.n + ' 例を集計しています（似ている度合い ' + sim.corr[0].toFixed(2) + ' 〜 ' + sim.corr[1].toFixed(2) + '）。'),
       el('p', { class: 'note' }, '過去に形が似ていた例を機械的に集計した値で、当たることを示すものではなく、売買をすすめるものでもありません。この方法が過去にどれだけ当たったかは検証していません。例の数は ' + sim.n + ' と少なく、業績・決算・ニュースは見ていません。'));
+  }
+
+  /* ---------- チャートの下に並べる情報 ---------- */
+  function renderBelow() {
+    const s = symOf(state.code), data = cache[state.code], box = $('below'); if (!s || !data) { box.replaceChildren(); return; }
+    const card = (title, more, ...kids) => el('section', { class: 'card' }, el('h3', null, title, more ? el('button', { type: 'button', onclick: more[1] }, more[0]) : ''), ...kids);
+    const cards = [], sim = data.sim;
+    if (sim && sim.fan) {
+      const px = s.last, yen = v => fmtAuto(Math.round(px * (1 + v / 100) * (px < 100 ? 10 : 1)) / (px < 100 ? 10 : 1));
+      cards.push(card('株価の予想（似た ' + sim.n + ' 例から）', ['くわしく', () => $('openSim').click()],
+        el('div', { class: 'tiles' }, ...sim.stat.map(t => el('div', { class: 'tile' }, el('small', null, t.day + ' 営業日後'),
+          el('b', { class: 'num ' + (t.med > 0 ? 'up' : t.med < 0 ? 'down' : 'flat') }, yen(t.med) + ' 円'), el('small', null, sg2(t.med) + '%　上がった例 ' + t.up + '/' + sim.n),
+          el('small', null, '5 割の幅 ' + yen(t.lo) + ' 〜 ' + yen(t.hi))))),
+        el('p', { class: 'note' }, '形が似ていた過去の例の集計です。当たることを示すものではありません。')));
+    }
+    if (patsNow.length) {
+      cards.push(card('チャートの形（' + TFS.find(t => t.id === state.tf).label + '）', ['くわしく', () => $('openPat').click()],
+        el('dl', { class: 'memo' }, ...patsNow.flatMap(p => { const now = p.items.find(i => i[0] === '今の位置') || p.items[0]; return [el('dt', null, p.name + '　', el('small', null, p.state)), el('dd', null, now[1])]; }))));
+    }
+    if (data.note && data.note.items) {
+      cards.push(card('Claude の考察（' + (data.note.date || '') + ' 時点）', ['会社の数字', () => $('openInfo').click()],
+        el('dl', { class: 'memo' }, ...data.note.items.flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)]))));
+    }
+    if (data.tdnet && data.tdnet.length) cards.push(card('適時開示', null, discList(data.tdnet.slice(0, 6))));
+    if (data.news && data.news.length) {
+      cards.push(card('ニュース', null, el('ul', { class: 'news' }, ...data.news.slice(0, 6).map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, md(n.t) + '　' + (n.src || '')))))));
+    }
+    const mg = data.margin;
+    box.replaceChildren(...cards);
   }
 
   /* ---------- 関連しそうな政策・イベント（チャートの上の帯） ---------- */

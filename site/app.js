@@ -296,9 +296,9 @@
     box.addEventListener('touchend', e => {
       if (e.touches.length || e.changedTouches.length !== 1) { lastT = 0; return; }
       const t = e.changedTouches[0], now = Date.now();
-      if (now - lastT < 320 && Math.abs(t.clientX - lastX) < 30 && Math.abs(t.clientY - lastY) < 30) { e.preventDefault(); lastT = 0; toggleZoom(t.clientX); }
+      if (now - lastT < 450 && Math.abs(t.clientX - lastX) < 40 && Math.abs(t.clientY - lastY) < 40) { e.preventDefault(); lastT = 0; toggleZoom(t.clientX); }
       else { lastT = now; lastX = t.clientX; lastY = t.clientY; }
-    }, { passive: false });
+    }, { passive: false, capture: true }); // チャートの部品より先に受け取る
     box.addEventListener('dblclick', e => toggleZoom(e.clientX));
   }
 

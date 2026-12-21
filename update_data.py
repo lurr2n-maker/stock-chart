@@ -298,6 +298,21 @@ def find_similar(datas, top=5):
         d["sim"] = {"win": WIN, "after": AFTER, "cur": [round((r[4] / base - 1) * 100, 2) for r in d["d"][-WIN:]], "list": sim}
 
 
+# ---------- 考察（Claude が書いた文章。手元は analysis.json、GitHub 上は非公開の設定 ANALYSIS_B64 から読む） ----------
+def load_analysis():
+    import gzip
+    try:
+        packed = os.environ.get("ANALYSIS_B64", "")
+        if packed:
+            return json.loads(gzip.decompress(base64.b64decode(packed)).decode("utf-8"))
+        path = HERE / "analysis.json"
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"考察を読めない（{type(e).__name__}）", file=sys.stderr)
+    return {}
+
+
 # ---------- 銘柄の追加・削除 ----------
 def requested(key):
     """GitHub の実行画面の入力か環境変数から、銘柄番号の一覧を読む。"""
@@ -386,6 +401,7 @@ def main():
         margin = {}
         print(f"貸借残高が取れない（{type(e).__name__}）", file=sys.stderr)
 
+    analysis = load_analysis()
     datas, failed = [], 0
     for n, s in enumerate(symbols, 1):
         try:
@@ -403,6 +419,8 @@ def main():
                     print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
                 if s["code"] in margin:
                     data["margin"] = margin[s["code"]]
+                if s["code"] in analysis.get("notes", {}):
+                    data["note"] = {"date": analysis.get("date"), "items": analysis["notes"][s["code"]]}
             datas.append(data)
             print(f"ok {n}/{len(symbols)}")
         except Exception as e:

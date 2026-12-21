@@ -205,6 +205,7 @@
     const data = cache[state.code]; if (!data) return;
     const rows = rowsNow = getRows(data, state.tf);
     const range = keep && chart ? chart.timeScale().getVisibleLogicalRange() : null;
+    if (!keep) zoomBack = null;
     if (chart) { chart.remove(); chart = null; candle = null; }
     $('legend').textContent = '';
     if (!rows.length) return showMsg('この足のデータがありません');
@@ -276,6 +277,29 @@
     v('ema', 'EMA' + ind.ema.n, '--ema'); v('bbU', '+2σ', '--bb'); v('bbL', '-2σ', '--bb');
     v('rsi', 'RSI', '--ma3', 1); v('macd', 'MACD', '--accent', 2); v('sig', 'シグナル', '--ma1', 2);
     box.replaceChildren(...kids);
+  }
+
+  /* ---------- ダブルタップ（ダブルクリック）で拡大、もう一度で元の広さに戻す ---------- */
+  let zoomBack = null;
+  function toggleZoom(clientX) {
+    if (!chart) return;
+    const ts = chart.timeScale(), r = ts.getVisibleLogicalRange(); if (!r) return;
+    if (zoomBack) { ts.setVisibleLogicalRange(zoomBack); zoomBack = null; return; }
+    const box = $('chart').getBoundingClientRect();
+    let c = ts.coordinateToLogical(clientX - box.left); if (c == null) c = (r.from + r.to) / 2;
+    const half = (r.to - r.from) / 4; // 見える本数を半分に
+    zoomBack = { from: r.from, to: r.to };
+    ts.setVisibleLogicalRange({ from: c - half, to: c + half });
+  }
+  function wireZoom() {
+    const box = $('chart'); let lastT = 0, lastX = 0, lastY = 0;
+    box.addEventListener('touchend', e => {
+      if (e.touches.length || e.changedTouches.length !== 1) { lastT = 0; return; }
+      const t = e.changedTouches[0], now = Date.now();
+      if (now - lastT < 320 && Math.abs(t.clientX - lastX) < 30 && Math.abs(t.clientY - lastY) < 30) { e.preventDefault(); lastT = 0; toggleZoom(t.clientX); }
+      else { lastT = now; lastX = t.clientX; lastY = t.clientY; }
+    }, { passive: false });
+    box.addEventListener('dblclick', e => toggleZoom(e.clientX));
   }
 
   /* ---------- 銘柄の一覧と見出し ---------- */
@@ -366,6 +390,10 @@
     const line = el('p', { class: 'sub' }, sub + '　');
     if (p.site && /^https:\/\//.test(p.site)) line.append(el('a', { href: p.site, target: '_blank', rel: 'noopener' }, '公式サイト'));
     kids.push(line);
+    if (data.note && data.note.items) {
+      kids.push(el('h3', null, 'Claude の考察（' + (data.note.date || '') + ' 時点）'), el('dl', { class: 'memo' }, ...data.note.items.flatMap(([k, v]) => [el('dt', null, k), el('dd', null, v)])),
+        el('p', { class: 'note' }, '上の数字とニュースの見出しを Claude が読んで書いた見立てです。売買をすすめるものではなく、事実の確認は会社の開示資料で行ってください。自動では書き直されないので、日付が古いときは Claude に「考察を更新して」と頼んでください。'));
+    }
     const a = f.a || [], lastA = a[a.length - 1];
     const eqRatio = lastA && lastA[4] && lastA[5] != null ? lastA[5] / lastA[4] : null;
     const tiles = [['時価総額', yen(p.cap)], ['PER（実績）', numOr(p.per, 1, ' 倍')], ['PBR', numOr(p.pbr, 2, ' 倍')], ['配当利回り', pct(p.yield, 2)],
@@ -533,6 +561,7 @@
     });
     for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
     document.addEventListener('touchmove', e => { if (e.touches.length > 1 && !e.target.closest('#chart')) e.preventDefault(); }, { passive: false });
+    wireZoom();
     const retheme = () => { if (chart) build(true); };
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
     new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });

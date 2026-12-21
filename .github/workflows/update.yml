@@ -42,6 +42,7 @@ jobs:
       - name: 株価を取得
         env:
           PASSPHRASE: ${{ secrets.PASSPHRASE }}
+          ANALYSIS_B64: ${{ secrets.ANALYSIS_B64 }}
         run: python update_data.py
       - name: 銘柄の変更を保存
         run: |

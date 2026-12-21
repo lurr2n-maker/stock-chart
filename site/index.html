@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>株チャート帳</title>
+<meta name="claude:search" content="日本株のチャートを見るページ。ウォッチリストから銘柄を選び、5分足から月足までのローソク足を切り替えて表示する。移動平均線、ボリンジャーバンド、RSI、MACD、出来高を重ねられ、指定した株価に届いたかを知らせるアラートも置ける。株価チャートツール、テクニカル分析、銘柄一覧。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* 配色と書体。レイアウト: 左に銘柄一覧、右にチャート。スマホでは一覧を引き出しにしてチャートを全面に */
+:root{
+  --bg:#f6f5f1; --panel:#ffffff; --ink:#1d2430; --muted:#6a7383; --line:#dcdad2; --grid:#ecebe5;
+  --accent:#23527c; --accent-ink:#ffffff;
+  --up:#c8372f; --down:#1f6fb2; /* 日本の慣習: 上げは赤、下げは青 */
+  --warn:#a86a00; --warn-bg:#fff3d6;
+  --ma1:#d08a00; --ma2:#2e8b6a; --ma3:#8a4fb5; --ema:#d2557a; --bb:#7c8aa0;
+  --font:"Zen Kaku Gothic New","Hiragino Sans","Yu Gothic UI",sans-serif;
+  --num:"Roboto Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#14181f; --panel:#1b212b; --ink:#e7eaf0; --muted:#929cae; --line:#2e3644; --grid:#222936;
+    --accent:#7fb2e0; --accent-ink:#10202f;
+    --up:#f0655c; --down:#58a6e8;
+    --warn:#f2c14e; --warn-bg:#3a2f12;
+    --ma1:#f0b429; --ma2:#55c79d; --ma3:#b98ae0; --ema:#f083a5; --bb:#8292ab;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#14181f; --panel:#1b212b; --ink:#e7eaf0; --muted:#929cae; --line:#2e3644; --grid:#222936;
+  --accent:#7fb2e0; --accent-ink:#10202f;
+  --up:#f0655c; --down:#58a6e8;
+  --warn:#f2c14e; --warn-bg:#3a2f12;
+  --ma1:#f0b429; --ma2:#55c79d; --ma3:#b98ae0; --ema:#f083a5; --bb:#8292ab;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.5;
+  display:grid;grid-template-columns:320px minmax(0,1fr);overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-height:36px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.num{font-family:var(--num);font-variant-numeric:tabular-nums}
+.up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--muted)}
+[hidden]{display:none!important}
+
+/* 銘柄一覧 */
+#side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#side header{padding:14px 16px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+#side h1{font-size:17px;margin:0;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+#filter{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;min-height:0}
+#list li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;border-bottom:1px solid var(--grid)}
+#list li.sel{background:var(--bg);box-shadow:inset 3px 0 0 var(--accent)}
+.star{border:0;padding:0;height:100%;min-height:52px;font-size:17px;color:var(--muted)}
+.star[aria-pressed="true"]{color:var(--ma1)}
+.pick{border:0;border-radius:0;text-align:left;padding:8px 4px;min-width:0}
+.pick b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pick small{color:var(--muted);font-family:var(--num);font-size:12px}
+.quote{text-align:right;padding:6px 14px 6px 6px;font-size:14px}
+.quote span{display:block}
+.quote .chg{font-size:12px}
+.wait{color:var(--muted);font-size:12px;padding:8px 14px}
+#side footer{border-top:1px solid var(--line);padding:10px 16px;display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row input,.row select{padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);min-width:0}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:500}
+
+/* チャート側 */
+#main{display:flex;flex-direction:column;min-width:0;min-height:0}
+#top{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+#openList{display:none}
+#title{min-width:0;flex:1}
+#title b{font-size:17px;font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#title small{color:var(--muted);font-family:var(--num);font-size:12px}
+#price{text-align:right;line-height:1.25}
+#price .last{font-size:22px;font-weight:500;display:block}
+#price .chg{font-size:13px}
+#bar{display:flex;gap:8px;padding:8px 16px;align-items:center;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--panel)}
+#tfs{display:flex;gap:4px}
+#tfs button{white-space:nowrap;padding:5px 11px;min-height:34px;border-color:transparent;color:var(--muted)}
+#tfs button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);font-weight:500}
+#bar .sp{flex:1}
+#bar>button{white-space:nowrap}
+#banner{background:var(--warn-bg);color:var(--ink);border-bottom:1px solid var(--line);padding:8px 16px;display:flex;flex-direction:column;gap:6px;font-size:14px}
+#banner div{display:flex;gap:10px;align-items:center;justify-content:space-between}
+#banner strong{color:var(--warn)}
+#chartWrap{position:relative;flex:1;min-height:0}
+#chart{position:absolute;inset:0}
+#legend{position:absolute;left:12px;top:8px;right:70px;z-index:3;pointer-events:none;font-size:12px;display:flex;flex-wrap:wrap;gap:2px 12px;font-family:var(--num);color:var(--muted)}
+#legend i{font-style:normal}
+#msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);padding:24px;text-align:center;z-index:4;background:var(--bg)}
+#foot a{color:var(--accent);margin-left:8px;font-weight:500}
+#foot{padding:6px 16px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:var(--panel);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
+
+/* 設定のシート */
+.sheet{position:fixed;inset:0;z-index:20;background:rgba(10,14,20,.45);display:flex;align-items:flex-end;justify-content:center}
+.sheet>div{background:var(--panel);width:min(520px,100%);max-height:86%;overflow-y:auto;border-radius:14px 14px 0 0;padding:16px;display:flex;flex-direction:column;gap:12px;border:1px solid var(--line)}
+.sheet h2{font-size:16px;margin:0;display:flex;justify-content:space-between;align-items:center}
+.ind{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--grid)}
+.ind label{display:flex;gap:10px;align-items:center}
+.ind input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+.ind input[type=number]{width:64px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);text-align:right;font-family:var(--num)}
+.ind .sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+.alist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.alist li{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--grid)}
+.pill{font-size:12px;border-radius:99px;padding:1px 8px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.pill.hit{background:var(--warn-bg);color:var(--warn);border-color:transparent;font-weight:700}
+.note{font-size:12px;color:var(--muted);margin:0}
+
+@media (min-width:900px){ .sheet{align-items:center} .sheet>div{border-radius:14px} #closeList{display:none} }
+@media (max-width:899px){
+  body{grid-template-columns:minmax(0,1fr)}
+  #side{position:fixed;inset:0;z-index:10;border-right:0}
+  body:not(.listOpen) #side{display:none}
+  #openList{display:inline-block}
+  #price .last{font-size:19px}
+}
+@media (prefers-reduced-motion:no-preference){ #list li{transition:background .15s} }
+</style>
+</head>
+<body>
+<aside id="side" aria-label="ウォッチリスト">
+  <header>
+    <h1>ウォッチリスト <button id="closeList" type="button" aria-label="一覧を閉じる">閉じる</button></h1>
+    <input id="filter" type="search" placeholder="名前か番号で絞り込む" autocomplete="off">
+  </header>
+  <ul id="list"></ul>
+  <footer>
+    <form id="reqForm" class="row">
+      <input id="reqCode" inputmode="latin" maxlength="5" placeholder="銘柄番号 例 7203" autocomplete="off" style="flex:1">
+      <button class="primary" type="submit">追加を頼む</button>
+    </form>
+    <p class="note" id="reqNote">頼んだ銘柄は、次にデータを更新したときから表示されます。</p>
+    <p class="note" id="syncNote"></p>
+  </footer>
+</aside>
+
+<main id="main">
+  <div id="top">
+    <button id="openList" type="button">銘柄</button>
+    <div id="title"><b id="tName">読み込み中</b><small id="tCode"></small></div>
+    <div id="price" class="num"><span class="last" id="pLast"></span><span class="chg" id="pChg"></span></div>
+  </div>
+  <div id="bar">
+    <div id="tfs" role="group" aria-label="足の種類"></div>
+    <span class="sp"></span>
+    <button id="openInd" type="button">指標</button>
+    <button id="openAlert" type="button">アラート</button>
+  </div>
+  <div id="banner" hidden></div>
+  <div id="chartWrap">
+    <div id="chart"></div>
+    <div id="legend"></div>
+    <div id="msg">株価を読み込んでいます</div>
+  </div>
+  <div id="foot"><span><span id="updated"></span> <a id="ghLink" target="_blank" rel="noopener" hidden>株価を更新する</a></span><span>株価はリアルタイムではありません。更新した時点の値です。</span></div>
+</main>
+
+<div class="sheet" id="indSheet" hidden>
+  <div role="dialog" aria-labelledby="indTitle">
+    <h2 id="indTitle">指標 <button type="button" data-close>閉じる</button></h2>
+    <div id="indRows"></div>
+    <p class="note">右の数字は計算に使う本数です。変えるとすぐチャートに反映され、この端末に保存されます。</p>
+  </div>
+</div>
+
+<div class="sheet" id="alertSheet" hidden>
+  <div role="dialog" aria-labelledby="alTitle">
+    <h2 id="alTitle"><span id="alHead">アラート</span> <button type="button" data-close>閉じる</button></h2>
+    <form id="alForm" class="row">
+      <input id="alPrice" class="num" type="number" step="0.1" min="0" inputmode="decimal" placeholder="株価" style="width:120px" required>
+      <select id="alOp"><option value="gte">以上になったら</option><option value="lte">以下になったら</option></select>
+      <button class="primary" type="submit">置く</button>
+    </form>
+    <ul class="alist" id="alList"></ul>
+    <p class="note">データを更新したときの高値・安値で判定し、届いていたらこのページの上に表示します。スマホへの通知は届きません。</p>
+  </div>
+</div>
+
+<div class="sheet" id="passSheet" hidden>
+  <div role="dialog" aria-labelledby="passTitle">
+    <h2 id="passTitle">合言葉を入れてください</h2>
+    <form id="passForm" class="row">
+      <input id="passInput" type="password" autocomplete="current-password" placeholder="合言葉" style="flex:1" required>
+      <button class="primary" type="submit">開く</button>
+    </form>
+    <p class="note" id="passNote">銘柄と株価は暗号化して置いてあります。合言葉は 1 度入れれば、この端末が覚えます。</p>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/5.0.8/lightweight-charts.standalone.production.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

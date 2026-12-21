@@ -319,19 +319,35 @@
 
   /* ---------- 銘柄の一覧と見出し ---------- */
   const symOf = code => index && index.symbols.find(s => s.code === code);
+  const sg2 = v => (v > 0 ? '+' : '') + v.toFixed(1);
+  const SCREENS = [ // [id, 選ぶときの名前, 当てはまるか, 行に出す数字, 並べる値（小さい順）]
+    ['bbl', '終値が -2σ を下回っている', x => x.z <= -2, x => sg2(x.z) + 'σ', x => x.z],
+    ['bbt', '安値が -2σ に触れた（終値は内側）', x => x.zl <= -2 && x.z > -2, x => '安値 ' + sg2(x.zl) + 'σ', x => x.zl],
+    ['bb5', '直近 5 日に -2σ を下回った', x => x.ago != null, x => (x.ago ? x.ago + ' 日前' : '今日') + '　今 ' + sg2(x.z) + 'σ', x => x.ago],
+    ['bbn', '-2σ に近い（-1.5σ 以下）', x => x.z <= -1.5, x => sg2(x.z) + 'σ', x => x.z],
+    ['rsi', 'RSI が 30 以下', x => x.rsi <= 30, x => 'RSI ' + x.rsi.toFixed(1), x => x.rsi],
+    ['dev', '25 日平均より 10% 以上安い', x => x.dev <= -10, x => '乖離 ' + sg2(x.dev) + '%', x => x.dev],
+    ['bbu', '終値が +2σ を上回っている', x => x.z >= 2, x => sg2(x.z) + 'σ', x => -x.z],
+    ['vol', '出来高が 20 日平均の 2 倍以上', x => x.vr >= 2, x => '出来高 ' + x.vr.toFixed(1) + ' 倍', x => -x.vr],
+    ['all', 'σ の低い順に全部並べる', () => true, x => sg2(x.z) + 'σ', x => x.z],
+  ];
   function renderList() {
     if (!index) return;
     const q = $('filter').value.trim().toLowerCase(), favs = store.data.favs, list = $('list');
-    const syms = index.symbols.filter(s => !q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
-      .map((s, i) => [favs[s.code] ? 0 : 1, i, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+    const sc = SCREENS.find(x => x[0] === $('screen').value);
+    let syms = index.symbols.filter(s => !q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q));
+    if (sc) syms = syms.filter(s => s.s && sc[2](s.s)).sort((a, b) => sc[4](a.s) - sc[4](b.s));
+    else syms = syms.map((s, i) => [favs[s.code] ? 0 : 1, i, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+    $('screenNote').hidden = !sc;
+    if (sc) $('screenNote').textContent = index.symbols.length + ' 銘柄のうち ' + syms.length + ' 銘柄が当てはまります（日足の終値、20 日のボリンジャーバンド）。';
     const items = syms.map(s => {
       const ch = chgText(s.last, s.prev), fav = !!favs[s.code];
       return el('li', { class: s.code === state.code ? 'sel' : '' },
         el('button', { class: 'star', type: 'button', 'aria-pressed': String(fav), 'aria-label': s.name + ' をお気に入りに' + (fav ? 'から外す' : '入れる'), onclick: () => fav ? del('favs', s.code) : put('favs', s.code, { at: Date.now() }) }, fav ? '★' : '☆'),
-        el('button', { class: 'pick', type: 'button', onclick: () => select(s.code) }, el('b', null, s.name), el('small', null, s.code)),
+        el('button', { class: 'pick', type: 'button', onclick: () => select(s.code) }, el('b', null, s.name), el('small', null, s.code + (sc ? '　' + sc[3](s.s) : ''))),
         el('div', { class: 'quote num' }, el('span', null, fmtAuto(s.last)), el('span', { class: 'chg ' + ch.cls }, ch.text)));
     });
-    for (const code in store.data.requests) if (!symOf(code)) {
+    if (!sc) for (const code in store.data.requests) if (!symOf(code)) {
       items.push(el('li', null, el('span'), el('span', { class: 'wait' }, code + '（追加待ち）'),
         el('button', { type: 'button', style: 'margin-right:10px', onclick: () => del('requests', code) }, '取り消す')));
     }
@@ -571,6 +587,8 @@
     $('openList').onclick = () => document.body.classList.add('listOpen');
     $('closeList').onclick = () => document.body.classList.remove('listOpen');
     $('filter').oninput = renderList;
+    $('screen').append(...SCREENS.map(x => el('option', { value: x[0] }, x[1])));
+    $('screen').onchange = renderList;
     $('openInfo').onclick = () => { renderInfo(); openSheet('infoSheet'); };
     $('openSim').onclick = () => { renderSim(); openSheet('simSheet'); };
     $('openPat').onclick = () => { renderPat(); openSheet('patSheet'); };

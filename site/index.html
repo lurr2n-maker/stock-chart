@@ -51,6 +51,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 #side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 #side header{padding:14px 16px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
 #side h1{font-size:17px;margin:0;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+#screen{width:100%;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit}
+#screenNote{margin:6px 0 0}
 #filter{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 #list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;min-height:0}
 #list li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;border-bottom:1px solid var(--grid)}
@@ -159,6 +161,8 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
   <header>
     <h1>ウォッチリスト <button id="closeList" type="button" aria-label="一覧を閉じる">閉じる</button></h1>
     <input id="filter" type="search" placeholder="名前か番号で絞り込む" autocomplete="off">
+    <select id="screen" aria-label="条件で絞り込む"><option value="">条件で絞り込む（すべて表示）</option></select>
+    <p id="screenNote" class="note" hidden></p>
   </header>
   <ul id="list"></ul>
   <footer>
@@ -249,7 +253,7 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/5.0.8/lightweight-charts.standalone.production.js"></script>
-<script src="patterns.js?v=20261221d"></script>
-<script src="app.js?v=20261221d"></script>
+<script src="patterns.js?v=20261221e"></script>
+<script src="app.js?v=20261221e"></script>
 </body>
 </html>

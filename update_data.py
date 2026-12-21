@@ -250,6 +250,34 @@ def fetch_margin():
 WIN, AFTER = 40, 20
 
 
+def screen_stats(d):
+    """絞り込みに使う数字。ボリンジャーバンドは 20 日・σ、RSI は 14 日。"""
+    c = [r[4] for r in d]
+    if len(c) < 30:
+        return None
+
+    def sigma(i, v):  # i 日目の時点で、値 v が平均から何 σ 離れているか
+        w = c[i - 19:i + 1]
+        m = sum(w) / 20
+        sd = (sum((x - m) ** 2 for x in w) / 20) ** 0.5
+        return (v - m) / sd if sd else 0.0
+
+    n = len(c) - 1
+    ago = next((k for k in range(5) if sigma(n - k, c[n - k]) <= -2), None)
+    up = dn = 0.0
+    for i in range(1, 15):
+        up += max(c[i] - c[i - 1], 0) / 14
+        dn += max(c[i - 1] - c[i], 0) / 14
+    for i in range(15, len(c)):
+        up = (up * 13 + max(c[i] - c[i - 1], 0)) / 14
+        dn = (dn * 13 + max(c[i - 1] - c[i], 0)) / 14
+    vols = [r[5] for r in d[-21:-1]]
+    va = sum(vols) / len(vols)
+    return {"z": round(sigma(n, c[n]), 2), "zl": round(sigma(n, d[n][3]), 2), "ago": ago,
+            "rsi": round(100 - 100 / (1 + up / dn), 1) if dn else 100.0,
+            "dev": round((c[n] / (sum(c[-25:]) / 25) - 1) * 100, 1), "vr": round(d[n][5] / va, 2) if va else 0}
+
+
 def find_similar(datas, top=5):
     """datas: 取得済みの銘柄データ。各銘柄に sim（似た区間の一覧）を付ける。"""
     try:
@@ -436,7 +464,7 @@ def main():
         save(fname, data)
         last, prev = d[-1], d[-2]
         index.append({"code": data["code"], "name": data["name"], "f": fname, "t": last[0], "last": last[4],
-                      "prev": prev[4], "hi": last[2], "lo": last[3]})
+                      "prev": prev[4], "hi": last[2], "lo": last[3], "s": screen_stats(d)})
     save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index})
     meta = {"enc": enc, "updated": stamp, "epoch": int(now.timestamp())}
     if enc:

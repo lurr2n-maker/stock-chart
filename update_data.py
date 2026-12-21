@@ -105,6 +105,80 @@ def lookup_name(sym):
     return None
 
 
+# ---------- 会社情報と業績（取れなくても株価の更新は止めない） ----------
+FUND = ("https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
+        "?type={types}&period1=1400000000&period2={now}")
+SUMMARY = ("https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}"
+           "?modules=assetProfile,summaryDetail,defaultKeyStatistics,financialData,price&lang=ja-JP&region=JP&crumb={crumb}")
+ANNUAL = ["OperatingRevenue", "OperatingIncome", "NetIncome", "TotalAssets", "StockholdersEquity", "OperatingCashFlow", "FreeCashFlow"]
+QUARTER = ["OperatingRevenue", "OperatingIncome", "NetIncome"]
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+_session = {}
+
+
+def session():
+    """会社情報の取得に必要な通行証（cookie と crumb）を 1 回だけ用意する。"""
+    if not _session:
+        import http.cookiejar
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        op.addheaders = [("User-Agent", UA)]
+        try:
+            op.open("https://fc.yahoo.com", timeout=30)
+        except Exception:
+            pass  # ここはエラーを返すが cookie は受け取れる
+        crumb = op.open("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=30).read().decode()
+        _session.update(op=op, crumb=crumb)
+    return _session["op"], _session["crumb"]
+
+
+def fetch_financials(sym):
+    types = ",".join(["annual" + t for t in ANNUAL] + ["quarterly" + t for t in QUARTER])
+    req = urllib.request.Request(FUND.format(sym=urllib.parse.quote(sym), types=types, now=int(time.time())),
+                                 headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        res = json.load(r)["timeseries"]["result"]
+    table = {"annual": {}, "quarterly": {}}
+    for item in res:
+        t = item["meta"]["type"][0]
+        kind = "annual" if t.startswith("annual") else "quarterly"
+        name = t[len(kind):]
+        for x in item.get(t) or []:
+            if x and x.get("reportedValue"):
+                table[kind].setdefault(x["asOfDate"], {})[name] = x["reportedValue"].get("raw")
+    rows = lambda kind, cols: [[d] + [table[kind][d].get(c) for c in cols] for d in sorted(table[kind])]
+    return {"a": rows("annual", ANNUAL), "q": rows("quarterly", QUARTER)}
+
+
+def fetch_profile(sym):
+    op, crumb = session()
+    with op.open(SUMMARY.format(sym=urllib.parse.quote(sym), crumb=urllib.parse.quote(crumb)), timeout=30) as r:
+        res = json.load(r)["quoteSummary"]["result"][0]
+    raw = lambda m, k: (res.get(m, {}).get(k) or {}).get("raw")
+    ap = res.get("assetProfile", {})
+    site = ap.get("website") or ""
+    return {
+        "sector": ap.get("sector"), "industry": ap.get("industry"), "employees": ap.get("fullTimeEmployees"),
+        "city": ap.get("city"), "site": site if site.startswith("https://") else None,
+        "about": ap.get("longBusinessSummary"),
+        "cap": raw("price", "marketCap"), "per": raw("summaryDetail", "trailingPE"),
+        "pbr": raw("defaultKeyStatistics", "priceToBook"), "eps": raw("defaultKeyStatistics", "trailingEps"),
+        "yield": raw("summaryDetail", "dividendYield"), "roe": raw("financialData", "returnOnEquity"),
+        "margin": raw("financialData", "operatingMargins"),
+        "hi52": raw("summaryDetail", "fiftyTwoWeekHigh"), "lo52": raw("summaryDetail", "fiftyTwoWeekLow"),
+    }
+
+
+def fetch_info(sym):
+    info = {}
+    for key, fn in (("fin", fetch_financials), ("prof", fetch_profile)):
+        try:
+            info[key] = fn(sym)
+        except Exception as e:
+            print(f"  会社情報の一部が取れない（{key}: {type(e).__name__}）", file=sys.stderr)
+        time.sleep(0.3)
+    return info
+
+
 # ---------- 銘柄の追加・削除 ----------
 def requested(key):
     """GitHub の実行画面の入力か環境変数から、銘柄番号の一覧を読む。"""
@@ -197,6 +271,8 @@ def main():
             d = data["d"]
             if len(d) < 2:
                 raise ValueError("日足が空")
+            if not s["y"].startswith("^"):
+                data["info"] = fetch_info(s["y"])
             fname = secrets.token_hex(8) if enc else s["code"]
             save(fname, data)
             last, prev = d[-1], d[-2]

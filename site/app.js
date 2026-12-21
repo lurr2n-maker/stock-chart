@@ -332,6 +332,58 @@
     }));
   }
 
+  /* ---------- 会社情報と業績 ---------- */
+  const SECTORS = { 'Technology': 'テクノロジー', 'Consumer Cyclical': '一般消費財', 'Consumer Defensive': '生活必需品', 'Communication Services': '通信・メディア', 'Industrials': '資本財', 'Financial Services': '金融', 'Healthcare': 'ヘルスケア', 'Basic Materials': '素材', 'Energy': 'エネルギー', 'Utilities': '公益', 'Real Estate': '不動産' };
+  const yen = v => { // 金額を億円・兆円で
+    if (v == null) return '—';
+    const a = Math.abs(v);
+    if (a >= 1e12) return (v / 1e12).toFixed(2) + ' 兆円';
+    if (a >= 1e10) return Math.round(v / 1e8).toLocaleString('ja-JP') + ' 億円';
+    return (v / 1e8).toFixed(1) + ' 億円';
+  };
+  const pct = (v, d) => v == null ? '—' : (v * 100).toFixed(d == null ? 1 : d) + '%';
+  const numOr = (v, d, unit) => v == null ? '—' : fmt(v, d) + (unit || '');
+  const term = d => d.slice(0, 4) + '/' + d.slice(5, 7);
+  function finTable(rows, cols, withYoY) {
+    const max = Math.max(1, ...rows.map(r => Math.abs(r[1] || 0)));
+    const head = el('tr', null, el('th', null, '決算期'), ...cols.map(c => el('th', null, c)), el('th', null, withYoY ? '売上高の伸び' : ''), el('th', { class: 'barcell' }, '売上高'));
+    const body = rows.map((r, i) => {
+      const prev = rows[i - 1], yoy = withYoY && prev && prev[1] && r[1] != null ? (r[1] - prev[1]) / Math.abs(prev[1]) : null;
+      const bar = el('div', { class: 'bar' }); bar.style.width = Math.round(Math.abs(r[1] || 0) / max * 100) + '%';
+      const cell = v => el('td', v != null && v < 0 ? { class: 'down' } : null, yen(v));
+      return el('tr', null, el('td', null, term(r[0])), ...cols.map((_, j) => cell(r[j + 1])),
+        el('td', yoy == null ? null : { class: yoy >= 0 ? 'up' : 'down' }, yoy == null ? '' : (yoy >= 0 ? '+' : '') + (yoy * 100).toFixed(1) + '%'), el('td', { class: 'barcell' }, bar));
+    });
+    return el('div', { class: 'scroll' }, el('table', { class: 'fin' }, el('thead', null, head), el('tbody', null, ...body)));
+  }
+  function renderInfo() {
+    const s = symOf(state.code), data = cache[state.code], box = $('infoBody');
+    $('infoTitle').textContent = s ? s.name : '会社情報';
+    const info = data && data.info, p = (info && info.prof) || {}, f = (info && info.fin) || {};
+    if (!info || (!info.prof && !info.fin)) { box.replaceChildren(el('p', { class: 'note' }, 'この銘柄の会社情報はまだ取れていません。次の更新のあとに開いてみてください。')); return; }
+    const kids = [];
+    const sub = [SECTORS[p.sector] || p.sector, p.industry, p.city, p.employees ? '従業員 ' + p.employees.toLocaleString('ja-JP') + ' 人' : null].filter(Boolean).join('　');
+    const line = el('p', { class: 'sub' }, sub + '　');
+    if (p.site && /^https:\/\//.test(p.site)) line.append(el('a', { href: p.site, target: '_blank', rel: 'noopener' }, '公式サイト'));
+    kids.push(line);
+    const a = f.a || [], lastA = a[a.length - 1];
+    const eqRatio = lastA && lastA[4] && lastA[5] != null ? lastA[5] / lastA[4] : null;
+    const tiles = [['時価総額', yen(p.cap)], ['PER（実績）', numOr(p.per, 1, ' 倍')], ['PBR', numOr(p.pbr, 2, ' 倍')], ['配当利回り', pct(p.yield, 2)],
+      ['1株利益 (EPS)', numOr(p.eps, 1, ' 円')], ['ROE', pct(p.roe)], ['営業利益率', pct(p.margin)], ['自己資本比率', pct(eqRatio)],
+      ['52週高値', numOr(p.hi52, decOf(p.hi52 || 0))], ['52週安値', numOr(p.lo52, decOf(p.lo52 || 0))]];
+    kids.push(el('div', { class: 'tiles' }, ...tiles.map(([k, v]) => el('div', { class: 'tile' }, el('small', null, k), el('b', null, v)))));
+    if (a.length) {
+      kids.push(el('h3', null, '通期の業績'), finTable(a.map(r => [r[0], r[1], r[2], r[3]]), ['売上高', '営業利益', '純利益'], true));
+      kids.push(el('h3', null, '財務とキャッシュフロー（通期）'), el('div', { class: 'scroll' }, el('table', { class: 'fin' },
+        el('thead', null, el('tr', null, ...['決算期', '総資産', '自己資本', '営業CF', 'フリーCF'].map(t => el('th', null, t)))),
+        el('tbody', null, ...a.map(r => el('tr', null, el('td', null, term(r[0])), ...[r[4], r[5], r[6], r[7]].map(v => el('td', v != null && v < 0 ? { class: 'down' } : null, yen(v)))))))));
+    }
+    if (f.q && f.q.length) kids.push(el('h3', null, '四半期の業績（3 か月ごと）'), finTable(f.q, ['売上高', '営業利益', '純利益'], false));
+    if (p.about) kids.push(el('h3', null, '事業内容（英語の説明）'), el('p', { class: 'about' }, p.about));
+    kids.push(el('p', { class: 'note' }, '数字は無料の公開データによるもので、遅れや抜け、会社発表との差がありえます。投資の判断には会社の開示資料を確かめてください。'));
+    box.replaceChildren(...kids);
+  }
+
   /* ---------- アラート ---------- */
   function checkAlerts() {
     if (!index || !store.ready) return;
@@ -371,6 +423,7 @@
     $('openList').onclick = () => document.body.classList.add('listOpen');
     $('closeList').onclick = () => document.body.classList.remove('listOpen');
     $('filter').oninput = renderList;
+    $('openInfo').onclick = () => { renderInfo(); openSheet('infoSheet'); };
     $('openInd').onclick = () => { renderInd(); openSheet('indSheet'); };
     $('openAlert').onclick = () => { const s = symOf(state.code); if (s && !$('alPrice').value) $('alPrice').value = s.last; openSheet('alertSheet'); };
     document.querySelectorAll('.sheet:not(#passSheet)').forEach(sh => sh.addEventListener('click', e => { if (e.target === sh || e.target.closest('[data-close]')) sh.hidden = true; }));
@@ -389,6 +442,8 @@
       put('requests', code, { code, at: Date.now() });
       $('reqCode').value = ''; note.textContent = code + ' を頼みました。次にデータを更新したときから表示されます。';
     });
+    for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+    document.addEventListener('touchmove', e => { if (e.touches.length > 1 && !e.target.closest('#chart')) e.preventDefault(); }, { passive: false });
     const retheme = () => { if (chart) build(true); };
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
     new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });

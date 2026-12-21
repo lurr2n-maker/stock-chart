@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>株チャート帳</title>
 <meta name="claude:search" content="日本株のチャートを見るページ。ウォッチリストから銘柄を選び、5分足から月足までのローソク足を切り替えて表示する。移動平均線、ボリンジャーバンド、RSI、MACD、出来高を重ねられ、指定した株価に届いたかを知らせるアラートも置ける。株価チャートツール、テクニカル分析、銘柄一覧。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -37,7 +37,7 @@
   --ma1:#f0b429; --ma2:#55c79d; --ma3:#b98ae0; --ema:#f083a5; --bb:#8292ab;
 }
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
+html,body{height:100%;margin:0;overscroll-behavior:none;touch-action:pan-x pan-y;-webkit-text-size-adjust:100%}
 body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.5;
   display:grid;grid-template-columns:320px minmax(0,1fr);overflow:hidden}
 button,input,select{font:inherit;color:inherit}
@@ -89,7 +89,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 #banner div{display:flex;gap:10px;align-items:center;justify-content:space-between}
 #banner strong{color:var(--warn)}
 #chartWrap{position:relative;flex:1;min-height:0}
-#chart{position:absolute;inset:0}
+#chart{position:absolute;inset:0;touch-action:none}
 #legend{position:absolute;left:12px;top:8px;right:70px;z-index:3;pointer-events:none;font-size:12px;display:flex;flex-wrap:wrap;gap:2px 12px;font-family:var(--num);color:var(--muted)}
 #legend i{font-style:normal}
 #msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);padding:24px;text-align:center;z-index:4;background:var(--bg)}
@@ -111,6 +111,22 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .pill.hit{background:var(--warn-bg);color:var(--warn);border-color:transparent;font-weight:700}
 .note{font-size:12px;color:var(--muted);margin:0}
 
+.sheet.wide>div{width:min(720px,100%)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.tile{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg)}
+.tile small{display:block;color:var(--muted);font-size:12px}
+.tile b{font-family:var(--num);font-weight:500;font-size:16px}
+.sheet h3{font-size:14px;margin:6px 0 0;color:var(--muted);font-weight:500}
+.scroll{overflow-x:auto}
+table.fin{border-collapse:collapse;width:100%;font-size:13px;font-family:var(--num);font-variant-numeric:tabular-nums}
+table.fin th,table.fin td{padding:6px 8px;text-align:right;border-bottom:1px solid var(--grid);white-space:nowrap}
+table.fin th{color:var(--muted);font-weight:400;font-family:var(--font)}
+table.fin td:first-child,table.fin th:first-child{text-align:left}
+.barcell{min-width:90px}
+.bar{height:8px;border-radius:2px;background:var(--accent);opacity:.7}
+.about{font-size:13px;margin:0;color:var(--ink)}
+.sub{color:var(--muted);font-size:13px;margin:0}
+.sub a{color:var(--accent)}
 @media (min-width:900px){ .sheet{align-items:center} .sheet>div{border-radius:14px} #closeList{display:none} }
 @media (max-width:899px){
   body{grid-template-columns:minmax(0,1fr)}
@@ -148,6 +164,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   <div id="bar">
     <div id="tfs" role="group" aria-label="足の種類"></div>
     <span class="sp"></span>
+    <button id="openInfo" type="button">会社</button>
     <button id="openInd" type="button">指標</button>
     <button id="openAlert" type="button">アラート</button>
   </div>
@@ -178,6 +195,13 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     </form>
     <ul class="alist" id="alList"></ul>
     <p class="note">データを更新したときの高値・安値で判定し、届いていたらこのページの上に表示します。スマホへの通知は届きません。</p>
+  </div>
+</div>
+
+<div class="sheet wide" id="infoSheet" hidden>
+  <div role="dialog" aria-labelledby="infoTitle">
+    <h2><span id="infoTitle">会社情報</span> <button type="button" data-close>閉じる</button></h2>
+    <div id="infoBody" style="display:flex;flex-direction:column;gap:12px"></div>
   </div>
 </div>
 

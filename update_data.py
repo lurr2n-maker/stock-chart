@@ -214,7 +214,26 @@ def fetch_news(name, code, limit=10):
     return news_search(f'"{name}" {code} when:60d', limit)
 
 
-def find_moves(d, name, code, news, keep=14, extra=6):
+TDNET = "https://webapi.yanoshin.jp/webapi/tdnet/list/{code}.json?limit=300"
+
+
+def fetch_disclosures(code):
+    """適時開示の一覧（新しい順）。TDnet の内容を配っている外部の API から取る。PDF は公開から約 1 か月で消えるので、古いものはリンクを付けない。"""
+    res = json.loads(get(TDNET.format(code=code)))
+    out, now = [], time.time()
+    for x in res.get("items") or []:
+        td = x.get("Tdnet") or {}
+        try:
+            t = int(datetime.strptime(td["pubdate"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()) - JST
+        except Exception:
+            continue
+        url = (td.get("document_url") or "").split("rd.php?")[-1]
+        ok = url.startswith("https://www.release.tdnet.info/") and now - t < 28 * 86400
+        out.append({"t": t, "title": unicodedata.normalize("NFKC", td.get("title") or "").strip(), "url": url if ok else None})
+    return sorted(out, key=lambda x: -x["t"])
+
+
+def find_moves(d, name, code, news, disc=(), keep=14, extra=6):
     """直近 1 年で大きく動いた日（前日比や寄り付きの窓）を拾い、前日の引け後から当日までのニュースを結び付ける。"""
     rows = d[-250:]
     if len(rows) < 30:
@@ -228,7 +247,10 @@ def find_moves(d, name, code, news, keep=14, extra=6):
         if abs(c) >= max(0.07, usual * 3.5) or abs(g) >= max(0.05, usual * 2.5):
             # 前日の 15 時（引けの少し前）から当日の終わりまでに出た記事を対象にする。時刻は日本時間の日付を UTC に直す
             moves.append({"t": r[0], "chg": round(c * 100, 1), "gap": round(g * 100, 1),
-                          "from": rows[i - 1][0] - JST + 15 * 3600, "to": r[0] - JST + 86400})
+                          "from": rows[i - 1][0] - JST + 15 * 3600, "to": r[0] - JST + 86400,
+                          # 開示は、前の営業日の 15 時から当日の引け（15 時半）の前までに出たもの
+                          "disc": sorted((x for x in disc if rows[i - 1][0] - JST + 15 * 3600 <= x["t"] < r[0] - JST + 15.5 * 3600),
+                                         key=lambda x: x["t"])[:5]})
     moves = sorted(moves, key=lambda m: -max(abs(m["chg"]), abs(m["gap"])))[:keep]
 
     def attach(m, items):
@@ -238,7 +260,7 @@ def find_moves(d, name, code, news, keep=14, extra=6):
 
     left = extra
     for m in moves:
-        if attach(m, news) or left <= 0:
+        if attach(m, news) or m["disc"] or left <= 0:
             continue
         left -= 1  # 1 年ぶんの検索に無かった日は、その日の前後だけを探し直す（回数を絞る）
         day = lambda t: datetime.fromtimestamp(t + JST, timezone.utc).strftime("%Y-%m-%d")
@@ -249,8 +271,8 @@ def find_moves(d, name, code, news, keep=14, extra=6):
     moves.sort(key=lambda m: m["t"])
     days = [r[0] for r in rows]
     for prev, m in zip(moves, moves[1:]):  # 記事が無い日が、記事のある急変の翌営業日なら、その続きとして前日の記事を出す
-        if not m["items"] and prev["items"] and days.index(m["t"]) - days.index(prev["t"]) == 1:
-            m["items"], m["cont"] = prev["items"], True
+        if not m["items"] and not m["disc"] and (prev["items"] or prev["disc"]) and days.index(m["t"]) - days.index(prev["t"]) == 1:
+            m["items"], m["disc"], m["cont"] = prev["items"], prev["disc"], True
     for m in moves:
         del m["from"], m["to"]
     return moves
@@ -622,7 +644,13 @@ def main():
                 try:
                     year = news_search(f'"{s["name"]}" {s["code"]} when:1y', 100)
                     data["news"] = year[:10]
-                    data["moves"] = find_moves(data["d"], s["name"], s["code"], year)
+                    disc = []
+                    try:
+                        disc = fetch_disclosures(s["code"])
+                        data["tdnet"] = disc[:15]
+                    except Exception as e:
+                        print(f"  適時開示が取れない（{type(e).__name__}）", file=sys.stderr)
+                    data["moves"] = find_moves(data["d"], s["name"], s["code"], year, disc)
                 except Exception as e:
                     print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
                 if s["code"] in margin:

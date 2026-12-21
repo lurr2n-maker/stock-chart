@@ -277,16 +277,20 @@
     legend(n - 1);
   }
   /* チャートの上に、形（半透明の塗りと線）と、似た例のその後の幅を重ねて描く */
+  const hm = t => { const d = new Date((t + 9 * 3600) * 1000); return md(t) + ' ' + d.getUTCHours() + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+  const discList = list => el('ul', { class: 'news' }, ...list.map(n => el('li', null, n.url ? el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title) : el('span', null, n.title), el('small', null, hm(n.t) + (n.url ? '' : '　PDF の公開は終了')))));
   function moveNote(i) { // 大きく動いた日にカーソルや指を合わせたら、その日のニュースを出す（× を押すまで残す）
     const m = movesNow.find(x => x.i === i); if (!m) return;
-    const box = $('moveNote'), up = m.chg > 0;
+    const box = $('moveNote'), up = m.chg > 0, disc = m.disc || [];
     const close = el('button', { type: 'button', 'aria-label': '閉じる', onclick: () => { box.hidden = true; } }, '×');
     box.replaceChildren(close,
       el('b', null, ymd(m.t) + '　', el('span', { class: 'num ' + (up ? 'up' : 'down') }, '前日比 ' + sg2(m.chg) + '%'), Math.abs(m.gap) >= 3 ? '　寄り付きで ' + sg2(m.gap) + '%' : ''),
-      m.cont ? el('small', null, 'この日の記事は見つからず、前の営業日の大きな動きの続きとみられます。前の営業日の記事：') : '',
+      m.cont ? el('small', null, 'この日の開示や記事は見つからず、前の営業日の大きな動きの続きとみられます。前の営業日のもの：') : '',
+      disc.length ? el('small', { class: 'cap' }, '適時開示') : '', disc.length ? discList(disc) : '',
+      m.items.length ? el('small', { class: 'cap' }, 'ニュース') : '',
       m.items.length ? el('ul', { class: 'news' }, ...m.items.map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, md(n.t) + '　' + (n.src || '')))))
-        : el('small', null, 'この日の前後に結び付くニュースは見つかりませんでした。'),
-      el('small', null, '前日の引け後から当日までに出た記事を自動で結び付けています。値動きの原因とは限りません。'));
+        : disc.length ? '' : el('small', null, 'この日の前後に結び付く開示やニュースは見つかりませんでした。'),
+      el('small', null, '前の営業日の 15 時から当日までに出た開示と記事を自動で結び付けています。値動きの原因とは限りません。'));
     box.hidden = false;
   }
   function overlay(pats, sim, rows, moves) {
@@ -324,9 +328,9 @@
         const r = rows[m.i], x = X(m.i), up = m.chg > 0, y = Y(up ? r[2] : r[3]); if (x == null || y == null) return;
         const c = up ? tones.up : tones.down, yy = y + (up ? -12 : 12);
         g.beginPath(); g.moveTo(x, yy - 6); g.lineTo(x + 6, yy); g.lineTo(x, yy + 6); g.lineTo(x - 6, yy); g.closePath();
-        g.fillStyle = m.items.length ? c : rgba(c, 0.35); g.fill(); g.strokeStyle = bg; g.lineWidth = 1.5; g.stroke();
+        const dc = m.disc || []; g.fillStyle = m.items.length || dc.length ? c : rgba(c, 0.35); g.fill(); g.strokeStyle = bg; g.lineWidth = 1.5; g.stroke();
         if (sp >= 5) { // 拡大しているときだけ文字を出す
-          const t = m.items.length ? m.items[0].title : '', cut = sp >= 12 ? 26 : 14;
+          const t = dc.length ? dc[dc.length - 1].title : m.items.length ? m.items[0].title : '', cut = sp >= 12 ? 26 : 14;
           label(sg2(m.chg) + '%' + (t ? '　' + (t.length > cut ? t.slice(0, cut) + '…' : t) : ''), x, yy + (up ? -18 : 18) + (k % 2 ? (up ? -20 : 20) : 0), c, 'center');
         }
       });
@@ -549,6 +553,7 @@
       kids.push(el('p', { class: 'note' }, (bits.length ? bits.join('、') + '。' : '') + '「傾きを延ばした来期」は過去の通期の数字に直線を当てて 1 年先へ延ばしただけの機械的な計算で、会社の計画や将来の結果を示すものではありません。'));
     }
     if (f.q && f.q.length) kids.push(el('h3', null, '四半期の業績（3 か月ごと）'), finTable(f.q, ['売上高', '営業利益', '純利益'], false));
+    if (data.tdnet && data.tdnet.length) kids.push(el('h3', null, '適時開示（新しい順）'), discList(data.tdnet));
     if (data.news && data.news.length) {
       kids.push(el('h3', null, '関連ニュース'), el('ul', { class: 'news' }, ...data.news.filter(n => /^https:\/\//.test(n.url)).map(n => {
         const d = n.t ? new Date(n.t * 1000) : null;

@@ -51,8 +51,12 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 #side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 #side header{padding:14px 16px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
 #side h1{font-size:17px;margin:0;font-weight:700;display:flex;justify-content:space-between;align-items:center}
-#screen{width:100%;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit}
-#screenNote{margin:6px 0 0}
+#openScreen{width:100%;margin-top:8px}
+#scrSheet select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit;max-width:100%}
+#scrSheet .scroll{overflow:auto;max-height:55vh}
+table.scr td:first-child{text-align:left;white-space:normal;min-width:150px}
+table.scr small{display:block;color:var(--muted);font-size:12px}
+table.scr thead th{position:sticky;top:0;background:var(--panel)}
 #filter{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 #list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;min-height:0}
 #list li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;border-bottom:1px solid var(--grid)}
@@ -161,8 +165,7 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
   <header>
     <h1>ウォッチリスト <button id="closeList" type="button" aria-label="一覧を閉じる">閉じる</button></h1>
     <input id="filter" type="search" placeholder="名前か番号で絞り込む" autocomplete="off">
-    <select id="screen" aria-label="条件で絞り込む"><option value="">条件で絞り込む（すべて表示）</option></select>
-    <p id="screenNote" class="note" hidden></p>
+    <button id="openScreen" type="button">全銘柄から条件で探す</button>
   </header>
   <ul id="list"></ul>
   <footer>
@@ -241,6 +244,17 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
   </div>
 </div>
 
+<div class="sheet wide" id="scrSheet" hidden>
+  <div role="dialog" aria-labelledby="scrTitle">
+    <h2><span id="scrTitle">全銘柄から条件で探す</span> <button type="button" data-close>閉じる</button></h2>
+    <div class="row">
+      <select id="scrCond" aria-label="条件"></select>
+      <select id="scrMarket" aria-label="市場"><option value="">すべての市場</option><option>プライム</option><option>スタンダード</option><option>グロース</option></select>
+    </div>
+    <div id="scrBody" style="display:flex;flex-direction:column;gap:12px"></div>
+  </div>
+</div>
+
 <div class="sheet" id="passSheet" hidden>
   <div role="dialog" aria-labelledby="passTitle">
     <h2 id="passTitle">合言葉を入れてください</h2>
@@ -253,7 +267,7 @@ table.fin td:first-child,table.fin th:first-child{text-align:left}
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/5.0.8/lightweight-charts.standalone.production.js"></script>
-<script src="patterns.js?v=20261221e"></script>
-<script src="app.js?v=20261221e"></script>
+<script src="patterns.js?v=20261221f"></script>
+<script src="app.js?v=20261221f"></script>
 </body>
 </html>

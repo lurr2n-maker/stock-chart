@@ -250,20 +250,55 @@ def fetch_margin():
 WIN, AFTER = 40, 20
 
 
-def screen_stats(d):
-    """絞り込みに使う数字。ボリンジャーバンドは 20 日・σ、RSI は 14 日。"""
-    c = [r[4] for r in d]
-    if len(c) < 30:
-        return None
+JPX_PAGE = "https://www.jpx.co.jp/markets/statistics-equities/misc/01.html"
+SPARK = "https://query1.finance.yahoo.com/v8/finance/spark?symbols={syms}&range=3mo&interval=1d"
+MARKETS = {"プライム（内国株式）": "プライム", "スタンダード（内国株式）": "スタンダード", "グロース（内国株式）": "グロース"}
 
-    def sigma(i, v):  # i 日目の時点で、値 v が平均から何 σ 離れているか
+
+def get(url, timeout=30):
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
+                return r.read()
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(2 + attempt * 3)
+
+
+def listed_stocks():
+    """東証の上場銘柄の一覧（取引所が毎月出している表）。[番号, 名前, 市場, 業種] の並び。"""
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+    page = get(JPX_PAGE).decode("utf-8", "replace")
+    link = re.search(r'href="([^"]+data_j\.xlsx)"', page).group(1)
+    z = zipfile.ZipFile(io.BytesIO(get(urllib.parse.urljoin(JPX_PAGE, link))))
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    strings = ["".join(t.text or "" for t in si.iter(ns + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(ns + "si")]
+    out = []
+    for row in ET.fromstring(z.read("xl/worksheets/sheet1.xml")).iter(ns + "row"):
+        cells = {}
+        for c in row.findall(ns + "c"):
+            v = c.find(ns + "v")
+            text = "" if v is None else (strings[int(v.text)] if c.get("t") == "s" else v.text)
+            cells[re.match(r"[A-Z]+", c.get("r")).group()] = text
+        market = MARKETS.get(cells.get("D"))
+        if market:
+            out.append([str(cells["B"]).split(".")[0], cells.get("C", ""), market, cells.get("F", "")])
+    return out
+
+
+def close_stats(c):
+    """終値の並びから、絞り込みに使う数字を出す。ボリンジャーバンドは 20 日、RSI は 14 日。"""
+    def sigma(i):  # i 日目の終値が、その日までの 20 日平均から何 σ 離れているか
         w = c[i - 19:i + 1]
         m = sum(w) / 20
         sd = (sum((x - m) ** 2 for x in w) / 20) ** 0.5
-        return (v - m) / sd if sd else 0.0
+        return (c[i] - m) / sd if sd else 0.0
 
     n = len(c) - 1
-    ago = next((k for k in range(5) if sigma(n - k, c[n - k]) <= -2), None)
+    ago = next((k for k in range(5) if sigma(n - k) <= -2), None)
     up = dn = 0.0
     for i in range(1, 15):
         up += max(c[i] - c[i - 1], 0) / 14
@@ -271,11 +306,44 @@ def screen_stats(d):
     for i in range(15, len(c)):
         up = (up * 13 + max(c[i] - c[i - 1], 0)) / 14
         dn = (dn * 13 + max(c[i - 1] - c[i], 0)) / 14
-    vols = [r[5] for r in d[-21:-1]]
-    va = sum(vols) / len(vols)
-    return {"z": round(sigma(n, c[n]), 2), "zl": round(sigma(n, d[n][3]), 2), "ago": ago,
-            "rsi": round(100 - 100 / (1 + up / dn), 1) if dn else 100.0,
-            "dev": round((c[n] / (sum(c[-25:]) / 25) - 1) * 100, 1), "vr": round(d[n][5] / va, 2) if va else 0}
+    return {"z": round(sigma(n), 2), "ago": ago, "rsi": round(100 - 100 / (1 + up / dn), 1) if dn else 100.0,
+            "dev": round((c[n] / (sum(c[-25:]) / 25) - 1) * 100, 1)}
+
+
+def screen_market():
+    """東証の全銘柄から、売られすぎの条件に近いものを拾う。株価は終値だけを 20 銘柄ずつまとめて取る。"""
+    from concurrent.futures import ThreadPoolExecutor
+    stocks = listed_stocks()
+
+    def batch(part):
+        try:
+            res = json.loads(get(SPARK.format(syms=",".join(s[0] + ".T" for s in part))))
+        except Exception:
+            return []
+        rows = []
+        for code, name, market, sector in part:
+            item = res.get(code + ".T") or {}
+            c = [v for v in item.get("close") or [] if v]
+            if len(c) < 30:
+                continue
+            st = close_stats(c)
+            if st["z"] <= -1.5 or st["ago"] is not None or st["rsi"] <= 30 or st["dev"] <= -10:
+                rows.append([code, name, market, sector, round(c[-1], 1), round((c[-1] / c[-2] - 1) * 100, 2),
+                             st["z"], st["ago"], st["rsi"], st["dev"], (item.get("timestamp") or [0])[-1]])
+        return [len(part)] + rows
+
+    seen, rows = 0, []
+    with ThreadPoolExecutor(4) as ex:
+        for got in ex.map(batch, [stocks[i:i + 20] for i in range(0, len(stocks), 20)]):
+            if got:
+                seen += got[0]
+                rows += got[1:]
+    if seen < len(stocks) * 0.8:
+        raise RuntimeError("株価を取れた銘柄が少なすぎる")
+    newest = max((r[10] for r in rows), default=0)
+    rows = [r[:10] for r in rows if newest - r[10] < 4 * 86400]  # 何日も値が付いていない銘柄は除く
+    day = datetime.fromtimestamp(newest + JST, timezone.utc).strftime("%Y-%m-%d") if newest else ""
+    return {"date": day, "total": seen, "rows": rows}
 
 
 def find_similar(datas, top=5):
@@ -464,8 +532,17 @@ def main():
         save(fname, data)
         last, prev = d[-1], d[-2]
         index.append({"code": data["code"], "name": data["name"], "f": fname, "t": last[0], "last": last[4],
-                      "prev": prev[4], "hi": last[2], "lo": last[3], "s": screen_stats(d)})
-    save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index})
+                      "prev": prev[4], "hi": last[2], "lo": last[3]})
+    screen_file = None
+    try:
+        t0 = time.time()
+        scr = screen_market()
+        screen_file = secrets.token_hex(8) if enc else "screen"
+        save(screen_file, scr)
+        print("screen", scr["total"], "hits", len(scr["rows"]), f"{time.time() - t0:.0f}s")
+    except Exception as e:
+        print("全銘柄の絞り込みを飛ばす（" + type(e).__name__ + "）", file=sys.stderr)
+    save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index, "screen": screen_file})
     meta = {"enc": enc, "updated": stamp, "epoch": int(now.timestamp())}
     if enc:
         meta.update(salt=base64.b64encode(salt).decode(), iter=ITER)

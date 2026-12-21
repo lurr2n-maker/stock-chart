@@ -33,10 +33,12 @@ def main():
         print("symbols.json も symbols.enc もありません。")
         return 1
 
-    p1 = getpass.getpass("新しい合言葉（12 文字以上。入力は表示されません）: ")
-    if len(p1) < 12:
-        print("12 文字以上にしてください。短いと総当たりで破られます。")
+    p1 = getpass.getpass("新しい合言葉（4 文字以上。長いほど安全。入力は表示されません）: ")
+    if len(p1) < 4:
+        print("4 文字以上にしてください。")
         return 1
+    if len(p1) < 12:
+        print("（短い合言葉は総当たりで破られやすくなります。守るのは銘柄の一覧だけ、という前提で進めます）")
     if getpass.getpass("もう一度: ") != p1:
         print("2 回の入力が一致しません。")
         return 1

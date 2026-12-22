@@ -669,38 +669,32 @@
 
   /* ---------- 関連しそうな政策・イベント（チャートの上の帯） ---------- */
   const md = t => { const d = new Date((t + 9 * 3600) * 1000); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
-  function eventGroups() {
-    const data = cache[state.code];
-    return ((data && data.events) || []).map(g => Object.assign({ own: true }, g)).concat((index && index.events) || []);
-  }
-  function earnChip() {
-    const data = cache[state.code], e = data && data.info && data.info.prof && data.info.prof.earn; if (!e || !e.d.length) return null;
-    const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), from = e.d[0], to = e.d[e.d.length - 1];
-    if (to < today) return null; // 過ぎた日付は出さない
-    const left = Math.round((Date.parse(from) - Date.parse(today)) / 86400e3), sh = d => +d.slice(5, 7) + '/' + +d.slice(8, 10);
-    return el('div', { class: 'earn' }, el('b', null, '決算発表'), el('span', null, sh(from) + (to !== from ? ' 〜 ' + sh(to) : '') + '（' + (left > 0 ? 'あと ' + left + ' 日' : left === 0 ? '今日' : '期間中') + '）'),
-      el('small', null, e.est ? '取得元の見込み。会社の発表で確かめてください' : '取得元に載っている予定日'));
+  const WD = '日月火水木金土';
+  function upcoming() { // 今日以降の予定を、日付の近い順に。この銘柄の決算発表日も混ぜる
+    const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+    const list = ((index && index.cal) || []).map(e => Object.assign({}, e));
+    const data = cache[state.code], e = data && data.info && data.info.prof && data.info.prof.earn;
+    if (e && e.d.length) list.push({ d: e.d[0], time: '', title: '決算発表' + (e.est ? '（取得元の見込み）' : ''), tag: (symOf(state.code) || {}).name || 'この銘柄', own: true });
+    const rank = t => t === '未明' ? '00' : t === '昼ごろ' ? '12' : /^\d/.test(t) ? t : '99';
+    return list.filter(x => x.d >= today).sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : rank(a.time) < rank(b.time) ? -1 : 1)
+      .map(x => { const d = new Date(x.d + 'T00:00:00Z'), left = Math.round((d - Date.parse(today)) / 86400e3);
+        return Object.assign(x, { day: (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '（' + WD[d.getUTCDay()] + '）', left: left === 0 ? '今日' : left === 1 ? '明日' : 'あと ' + left + ' 日' }); });
   }
   function renderEvents() {
-    const box = $('events'), groups = eventGroups(), earn = earnChip();
-    box.hidden = !groups.length && !earn; if (box.hidden) return;
-    box.replaceChildren(el('span', { class: 'evHead' }, '政策・イベント'), earn || '', ...groups.map((g, i) => {
-      const it = g.items[0];
-      return el('button', { type: 'button', class: g.own ? 'own' : '', onclick: () => { renderEventSheet(i); openSheet('evSheet'); } },
-        el('b', null, g.label), el('span', null, it.title), el('small', null, it.t ? md(it.t) : ''));
-    }));
+    const box = $('events'), list = upcoming();
+    box.hidden = !list.length; if (box.hidden) return;
+    box.replaceChildren(el('span', { class: 'evHead' }, '今後の予定'), ...list.slice(0, 24).map(x =>
+      el('button', { type: 'button', class: x.own ? 'own' : '', onclick: () => { renderEventSheet(); openSheet('evSheet'); } },
+        el('b', null, x.day + (x.time ? '　' + x.time : '')), el('small', null, x.left), el('span', null, x.title), el('i', null, x.tag))));
     box.scrollLeft = 0;
   }
-  function renderEventSheet(focus) {
-    const s = symOf(state.code), groups = eventGroups(), kids = [];
-    $('evTitle').textContent = '政策・イベント: ' + (s ? s.name : '');
-    groups.forEach((g, i) => {
-      const h = el('h3', null, g.label + (g.own ? '（この銘柄のテーマ）' : '（全体）'));
-      kids.push(h, el('ul', { class: 'news' }, ...g.items.map(n => el('li', null, el('a', { href: n.url, target: '_blank', rel: 'noopener' }, n.title), el('small', null, (n.t ? md(n.t) + '　' : '') + (n.src || ''))))));
-      if (i === focus) setTimeout(() => h.scrollIntoView({ block: 'start' }), 0);
-    });
-    kids.push(el('p', { class: 'note' }, '銘柄ごとに決めたテーマの検索語で、直近 14 日のニュースの見出しを自動で拾っています。この銘柄に直接関係しない記事や、海外の記事が混ざることがあります。決算発表の予定日は、取得元に日程が載った銘柄だけ帯の先頭に出ます。'));
-    $('evBody').replaceChildren(...kids);
+  function renderEventSheet() {
+    const s = symOf(state.code), list = upcoming();
+    $('evTitle').textContent = '今後の予定' + (s ? '（' + s.name + '）' : '');
+    $('evBody').replaceChildren(
+      el('ul', { class: 'news' }, ...list.map(x => el('li', null, el('span', null, x.title), el('small', null, x.day + (x.time ? '　' + x.time : '') + '　' + x.left + '　' + x.tag)))),
+      el('p', { class: 'note' }, '時刻は日本時間です。日銀の会合は日本銀行、FOMC は米連邦準備制度の公表している日程、経済指標は指標カレンダーの重要度の高いものと物価・雇用・GDP を、7 週間先まで自動で取っています。決算発表日は取得元に日程が載った銘柄だけ出ます。'),
+      el('p', { class: 'note' }, '首脳会談や法案・予算の日程のような政治の予定は、まとまった取得元が無いため入っていません。'));
   }
 
   /* ---------- チャートの形 ---------- */

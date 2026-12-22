@@ -297,6 +297,68 @@ def find_moves(d, name, code, news, disc=(), keep=14, extra=6):
     return moves
 
 
+# ---------- 今後の予定（日銀の会合、FOMC、主な経済指標） ----------
+BOJ_PAGE = "https://www.boj.or.jp/mopo/mpmsche_minu/index.htm"
+FOMC_PAGE = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+INDICATORS = "https://fx.minkabu.jp/indicators?date={day}"
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+
+def fetch_calendar(weeks=7):
+    """今日から数週間先までの予定を、日付の近い順に返す。取れなかった取得元は飛ばす。"""
+    today = datetime.fromtimestamp(time.time() + JST, timezone.utc).date()
+    out = []
+    try:  # 日銀: 年ごとの表の最初の列「1月21日（木）・22日（金）」の 2 日目が結果の出る日
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", get(BOJ_PAGE).decode("utf-8", "replace")))
+        parts = re.split(r"表 (20\d\d)年 金融政策決定会合", text)
+        for year, body in zip(parts[1::2], parts[2::2]):
+            for m1, d1, m2, d2 in re.findall(r"(\d+)月\s*(\d+)日（.）・(?:(\d+)月)?\s*(\d+)日（.）", body):
+                out.append({"d": f"{year}-{int(m2 or m1):02d}-{int(d2):02d}", "time": "昼ごろ", "title": "日銀 金融政策決定会合の結果発表", "tag": "金融政策"})
+    except Exception as e:
+        print(f"日銀の日程が取れない（{type(e).__name__}）", file=sys.stderr)
+    try:  # FOMC: 2 日目（米国時間）の翌日未明が日本時間の結果発表
+        page = get(FOMC_PAGE).decode("utf-8", "replace")
+        for part in re.split(r"(?=(?:20\d\d) FOMC Meetings)", page)[1:]:
+            year = int(part[:4])
+            for mon, days in re.findall(r'fomc-meeting__month[^>]*><strong>([^<]+)</strong>.*?fomc-meeting__date[^>]*>([^<]+)<', part, re.S):
+                mon = mon.split("/")[-1].strip()[:3]
+                idx = next((i for i, name in enumerate(MONTHS) if name.startswith(mon)), None)
+                last = re.findall(r"\d+", days)
+                if idx is None or not last:
+                    continue
+                day = datetime(year, idx + 1, int(last[-1]), tzinfo=timezone.utc).date() + timedelta(days=1)
+                out.append({"d": day.isoformat(), "time": "未明", "title": "米 FOMC の結果発表", "tag": "金融政策"})
+    except Exception as e:
+        print(f"FOMC の日程が取れない（{type(e).__name__}）", file=sys.stderr)
+    seen = set()
+    for w in range(weeks):  # 経済指標: 日本は重要度 4 以上、米国は 5（最高）だけ
+        try:
+            page = get(INDICATORS.format(day=(today + timedelta(days=7 * w)).isoformat())).decode("utf-8", "replace")
+        except Exception as e:
+            print(f"経済指標の予定が取れない（{type(e).__name__}）", file=sys.stderr)
+            continue
+        for y, mo, dd, body in re.findall(r'<caption[^>]*>(\d{4})年(\d+)月(\d+)日.*?</caption>(.*?)</table>', page, re.S):
+            for imp, country, row in re.findall(r'<tr[^>]*data_importance="(\d)"[^>]*data_country="(\w+)"[^>]*>(.*?)</tr>', body, re.S):
+                tm = re.search(r"<span>([^<]*)</span>", row)
+                name = re.search(r"<p[^>]*>([^<\[]+)", row)
+                if not name:
+                    continue
+                title = re.sub(r"\s+", " ", name.group(1)).strip()
+                key_one = re.search(r"消費者物価指数|ＧＤＰ|GDP|短観|PCE" if country == "JP" else r"消費者物価指数（CPI）|PCE価格指数|雇用統計", title)
+                if country not in ("JP", "US") or not (key_one or int(imp) >= (4 if country == "JP" else 5)):
+                    continue  # 日本は重要度 4 以上、米国は 5（最高）と、物価・雇用・GDP の指標だけ
+                if re.search(r"政策金利|FOMC|日銀金融政策", title):
+                    continue  # 上の公式の日程と重なる
+                key = (y, mo, dd, re.sub(r"[（(].*?[）)]| \S+$", "", title))  # 同じ指標の前月比・前年比は 1 つに
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"d": f"{y}-{int(mo):02d}-{int(dd):02d}", "time": tm.group(1).strip() if tm else "", "title": title, "tag": "日本の指標" if country == "JP" else "米国の指標"})
+    lim = (today + timedelta(days=7 * weeks)).isoformat()
+    out = [e for e in out if today.isoformat() <= e["d"] <= lim]
+    return sorted(out, key=lambda e: (e["d"], {"未明": "00", "昼ごろ": "12"}.get(e["time"], e["time"] if re.match(r"\d", e["time"]) else "99")))
+
+
 _events = {}
 
 
@@ -674,9 +736,6 @@ def main():
                     print(f"  ニュースが取れない（{type(e).__name__}）", file=sys.stderr)
                 if s["code"] in margin:
                     data["margin"] = margin[s["code"]]
-                ev = fetch_events(analysis.get("themes", {}).get(s["code"], []))
-                if ev:
-                    data["events"] = ev
                 if s["code"] in analysis.get("notes", {}):
                     data["note"] = {"date": analysis.get("date"), "items": analysis["notes"][s["code"]]}
             datas.append(data)
@@ -711,7 +770,7 @@ def main():
     except Exception as e:
         print("全銘柄の絞り込みを飛ばす（" + type(e).__name__ + "）", file=sys.stderr)
     save("index", {"updated": stamp, "epoch": int(now.timestamp()), "symbols": index, "screen": screen_file,
-                   "events": fetch_events(analysis.get("common", []))})
+                   "cal": fetch_calendar()})
     meta = {"enc": enc, "updated": stamp, "epoch": int(now.timestamp())}
     if enc:
         meta.update(salt=base64.b64encode(salt).decode(), iter=ITER)
